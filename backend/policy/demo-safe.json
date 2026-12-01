@@ -1,0 +1,16 @@
+{
+  "maxPerTxUsdc": 10000,
+  "dailyCapUsdc": 50000,
+  "maxTxPerHour": 5,
+  "ethPriceUsd": 3000,
+  "tokens": [
+    { "symbol": "mUSDC", "address": "0x361A783634ee3617E2DCe3A39aE4B7bBcFa2e29F", "decimals": 6, "priceUsd": 1 }
+  ],
+  "allowedRecipients": [
+    "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955",
+    "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+  ],
+  "allowedDelegatecallTargets": ["0x9641d764fc13c8B624c04430C7356C1C7C8102e2"],
+  "allowedSpenders": [],
+  "approvalTtlSeconds": 300
+}

@@ -1,0 +1,26 @@
+{
+  "name": "gorget-scripts",
+  "private": true,
+  "type": "module",
+  "description": "Owner and setup scripts for the Gorget prototype (Base Sepolia / local fork only)",
+  "scripts": {
+    "create-safe": "tsx create-safe.ts",
+    "phase1-checks": "tsx phase1-checks.ts",
+    "attach-guard": "tsx attach-guard.ts",
+    "phase3-checks": "tsx phase3-checks.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@safe-global/protocol-kit": "8.0.11",
+    "dotenv": "17.4.2",
+    "viem": "2.57.18"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

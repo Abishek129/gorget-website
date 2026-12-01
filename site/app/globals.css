@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+/* Gorget palette: near-black surfaces, warm off-white text, gold used sparingly. */
+@theme inline {
+  --color-ink: #07070a;
+  --color-ink-2: #0d0d11;
+  --color-ink-3: #15151b;
+  --color-bone: #ede8dc;
+  --color-muted: #a39d90;
+  --color-faint: #8a8478; /* ≈ 5.4:1 on ink, meets WCAG AA for small text */
+  --color-gold: #d4af37;
+  --color-gold-soft: #f0d58a;
+  --color-gold-deep: #8a6d1d;
+  --color-allow: #5fbf8f;
+  --color-block: #e0655a;
+  --font-display: var(--font-fraunces), ui-serif, Georgia, serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:root { color-scheme: dark; }
+html { scroll-behavior: smooth; scroll-padding-top: 5rem; }
+body { background: var(--color-ink); color: var(--color-bone); font-family: var(--font-sans); }
+::selection { background: rgb(212 175 55 / 0.35); color: #fff; }
+
+/* Gold text with a gentle metallic gradient. */
+.text-gilt {
+  background: linear-gradient(180deg, #f6e3a6 0%, #d4af37 55%, #a8862a 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+
+/* Fine gold grid that fades out towards the edges (hero background). */
+.bg-grid {
+  background-image:
+    linear-gradient(to right, rgb(212 175 55 / 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(212 175 55 / 0.07) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+}
+
+/* Soft gold glow, placed behind key elements. */
+.glow { background: radial-gradient(closest-side, rgb(212 175 55 / 0.22), transparent); filter: blur(10px); }
+
+/* Card with a hairline gold border that brightens on hover. */
+.panel {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.025), rgb(255 255 255 / 0.01));
+  border: 1px solid rgb(212 175 55 / 0.14);
+  border-radius: 1rem;
+  transition: border-color .3s ease, transform .3s ease, box-shadow .3s ease;
+}
+.panel-hover:hover { border-color: rgb(212 175 55 / 0.45); transform: translateY(-2px); box-shadow: 0 20px 60px -30px rgb(212 175 55 / 0.35); }
+
+.hairline { height: 1px; background: linear-gradient(90deg, transparent, rgb(212 175 55 / 0.4), transparent); }
+
+/* Entrance motion (hero only); switched off for visitors who ask for reduced motion. */
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes pulse-dot { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@keyframes scan { from { transform: translateY(-100%); } to { transform: translateY(400%); } }
+.rise { animation: rise .8s cubic-bezier(.2, .7, .2, 1) both; }
+.rise-2 { animation-delay: .12s; }
+.rise-3 { animation-delay: .24s; }
+.rise-4 { animation-delay: .36s; }
+.pulse-dot { animation: pulse-dot 2s ease-in-out infinite; }
+.scan { animation: scan 3.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .rise, .pulse-dot, .scan { animation: none; }
+  .panel, .panel-hover:hover { transition: none; transform: none; }
+}
+
+:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 3px; border-radius: 6px; }

@@ -1,0 +1,42 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+
+# Foundry build output
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+broadcast/
+
+# Next.js
+web/.next/
+
+# Local fork deployment records (addresses vanish when Anvil stops)
+deployments/local.json
+
+# Local data (ledger, reservations, logs)
+*.sqlite
+*.log
+data/
+gorget-rs/target/
+acceptance/data-agent/
+acceptance/data-x402/
+deployments/rehearsal.json
+acceptance/data-sepolia/
+acceptance/data-runner/
+web/node_modules/
+web/next-env.d.ts
+web/*.tsbuildinfo
+
+# Step 21: marketing site
+site/node_modules/
+site/.next/
+site/next-env.d.ts
+site/*.tsbuildinfo
+
+# Step 23: Vercel project link
+site/.vercel/

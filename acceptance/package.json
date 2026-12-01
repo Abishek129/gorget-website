@@ -1,0 +1,27 @@
+{
+  "name": "gorget-acceptance",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Language-neutral HTTP acceptance tests for any Gorget backend (TS today, Rust later).",
+  "scripts": {
+    "test": "node --import tsx --test --test-concurrency=1 scenarios.test.ts agent.test.ts x402.test.ts",
+    "typecheck": "tsc --noEmit",
+    "test:sepolia": "node --import tsx --test --test-timeout=900000 sepolia.test.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@x402/core": "2.31.0",
+    "@x402/evm": "2.31.0",
+    "dotenv": "17.4.2",
+    "viem": "2.57.18",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

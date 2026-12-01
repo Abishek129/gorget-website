@@ -1,0 +1,22 @@
+{
+  "chainId": 84532,
+  "network": "base-sepolia",
+  "mockUsdc": "0xD0C3b2016e76280e96e7f7393d5aa03c7d947Ae5",
+  "attackerSlotWriter": "0xccbB2D1e9f60CD11789880350B97149f69832eD4",
+  "drainImpl": "0x6F809b4eDAB7E930D3033C4b15f9D3726B456b3D",
+  "safe": "0xc81f00CA2584d71968c38ACbc07f86D3272400b9",
+  "safeDeployBlock": "65184703",
+  "owners": [
+    "0xF610244428461979ABB95b2FF0A5482AcF39ea15",
+    "0x267f95C3Dfa201889D2bc9ba09C27a49a6c0ec95",
+    "0x7281DD3ddD259FdDAbBC3ada3e0329cac65c1BBa"
+  ],
+  "threshold": 2,
+  "guard": "0x6f1a6061fF54E5f92C730e8C33b8bcABE1fD96aa",
+  "agentWallet": "0x02CD603F7C710Bf4Fa3AC6B96674217df742C768",
+  "approver": "0xc8C45e03E6d69899720F93621Daf935a5b2F4eb9",
+  "cosigner": "0xa6fcACF515DFEFb60d70e7d93015A4D330bA5F95",
+  "agent": "0x5a2971A5f1e26A440506C246f5451612c7a4f728",
+  "facilitator": "0xe2D06B16cc3D925f3a5638FcD2909BEf5B9Af3F5",
+  "updatedAt": "2026-11-29T13:27:11.927Z"
+}
