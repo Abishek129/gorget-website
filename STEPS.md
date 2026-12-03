@@ -1595,6 +1595,8 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
   4. `git remote add origin <url>` and `git push -u origin main`. Windows' Git Credential Manager opens a browser for the GitHub login; I never see it.
   5. The user, on vercel.com: Add New → Project → import `gorget` → **Root Directory = `site`** → Deploy. No env vars.
   6. I test the live URL (checks above).
+- **Progress (B), 1 Dec 2026:** `site/.vercel/` ignored; final key scan of the 132 staged files: 0 hits; first commit `23cfa65` (135 entries incl. 3 submodule links); pushed to `origin/main` (private repo `gorget-website`). **Next: the user imports the repo on vercel.com with Root Directory `site`.**
+- **First Vercel build failed (1 Dec 2026):** `NEXT_NO_VERSION`. Vercel built the repo root (no `package.json` there) because Root Directory was not set to `site`. Fix sent to the user: Settings → Root Directory = `site` → Save → Redeploy.
 - **Undo (B):** delete the Vercel project; delete the GitHub repo (Settings → Delete); `git remote remove origin`. The local commit can stay (harmless) or be undone with `git update-ref -d HEAD`.
 - **What:** deploy `site/` (home page + `/check` + `/api/safe-check`) to Vercel's free plan, at a `*.vercel.app` address. The live demo `web/` is **not** part of this: it needs the backend runner, and its hosting stays open.
 - **Why:** the user asked (1 Dec 2026): "let's deploy it on vercel." Step 22's follow-up (official modules) is skipped for now ("no need for now").
@@ -1610,3 +1612,146 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
 - **Checks (on the deployed URL):** home and `/check` load; our Base Sepolia Safe gives the same report as locally; bad address → 400; a quick repeat → 429; security headers present; nothing but `site/` uploaded.
 - **Undo:** delete the project in the Vercel dashboard (or `vercel remove`). Delete `site/.vercel/` and the `.gitignore` line.
 - **Estimate:** about 30–45 min, plus the user's login.
+
+## Step 24: AI-agent investor walkthrough (planned 3 Dec 2026)
+- **Status:** IN PROGRESS: built and tested on local chains; **waiting for the user's look**, and for approval of the public-start fix below (plan approved 3 Dec 2026; choices: recommended 5 failures, hybrid public/private, guided walkthrough, black and gold)
+- **Progress (3 Dec 2026):**
+  1. Runner: `agent-stolen-key` (agent key alone → USDC dry run reverts "FiatTokenV2: invalid signature"; then Gorget refuses AR3), walkthrough copies `wt-fake-price` / `wt-permit` on the private fork (group "walkthrough", not on the main page), "X received" line read from the chain, fallback for `agent-buys` / `agent-pays-attacker` (error, low funds or > 20 s → private fork, labelled), read-only `GET /api/ready`.
+  2. `web/app/agents/` (page, layout, scoped black-and-gold CSS, logo); brand colours added to `web/app/globals.css` (unused by the main page). Typecheck and build pass; key scan of `web/.next`: 224 files, 0 hits.
+  3. `runner.test.ts`: 13/13 pass (new: walkthrough cards, own group, ready, fallback incl. honest purchase on the fork).
+  4. **Bug found by the rehearsal and fixed:** on local chains the clock only moves when a block is mined, so after idling (or a snapshot revert) the chain was minutes behind the computer. x402 payments are stamped with computer time, so Gorget saw a 350 s window and refused AR5 (fail closed). Fix: `syncClock()` on local targets, called before every run (`targets.ts`, `server.ts`). Real Base Sepolia (0.2 s blocks) is not affected.
+  5. **Rehearsal** (`scripts/agent-walkthrough-check.ts`, 5 rounds, public cards on the local stand-in): **30/30 passed**. **Repeated on real Base Sepolia after Step 25: 30/30 passed, 0 fallbacks** (times there in Step 25). Median / max: honest purchase 0.3 / 0.9 s; wrong recipient 0.3 / 0.6 s; overpays 0.6 / 0.8 s; blank cheque 0.3 / 0.6 s; 20 at once 5.3 / 5.6 s; stolen key 0.5 / 0.6 s. Fallbacks: 0.
+  6. **Not yet tested on real Base Sepolia. Found:** the runner can no longer start in Sepolia mode. Gorget's public copy rebuilds 24 h of history at startup; the public RPC allows only 200 blocks per log request, so about 2,160 requests (~10 min), and the runner waits only 60 s → "did not become healthy". It worked before because the Safe was then under a day old. Proposed fix (needs approval): start the public Gorget in the background with a long wait; the runner starts at once, `/api/ready` says "public chain: starting", and screens 1–2 use the private copy until it's ready.
+- **What:** a full-screen, Next → Next walkthrough at `web/` → `/agents` that tells the AI-agent story to investors in 7 screens: intro, honest purchase (PAID), pays the wrong person (AR3), overpays (AR4), blank-cheque permit (AR1), 20 payments at once (AR7/AR8), stolen agent key alone (rejected on-chain), summary.
+- **Why:** the user wants to show the agent side to investors: "quick but also reliable".
+- **Actions:**
+  1. Runner: new scenario `agent-stolen-key` on the private fork. The agent key alone signs a `TransferWithAuthorization`; a dry run of USDC `transferWithAuthorization` with `agentSig‖agentSig` must revert ("invalid signature"); the same payment with Gorget's co-signature passes the dry run. Nothing is sent.
+  2. Runner: "who received what" line on agent cards (recipient's USDC before/after).
+  3. Runner: public cards `agent-buys` and `agent-pays-attacker` fall back to the private fork if the public chain errors, lacks funds or takes over 20 s; the screen then says "local fork (public chain unavailable)".
+  4. Runner: read-only `GET /api/ready` (Gorget health on both targets, funds, RPC).
+  5. `web/app/agents/`: the walkthrough page, black and gold (theme copied from `site/`), keyboard ← → / Enter, full-screen button. The rest of `web/` is unchanged.
+  6. `scripts/agent-walkthrough-check.ts`: runs the 6 cards 5 full rounds; pass/fail, median/max time, fallbacks.
+- **Files:** `acceptance/runner/{scenarios,server}.ts`, `web/app/agents/*`, `scripts/agent-walkthrough-check.ts`, `STEPS.md`.
+- **Checks:** all 7 screens give the expected verdicts; Sepolia explorer link works on screen 1; forced fallback works; rehearsal 5/5 rounds pass (real times recorded here); existing acceptance tests stay green; key scan of the `web/` build: 0.
+- **Undo:** delete `web/app/agents/` and the rehearsal script; revert the runner changes with git (`git checkout -- acceptance/runner`).
+
+## Step 25: the demo starts at once in public mode; public Gorget loads in the background (3 Dec 2026)
+- **Status:** DONE (3 Dec 2026; approved: "now, we'll fix the issue. for meetings, i'll use oracle free cloud")
+- **Results (3 Dec 2026):**
+  1. `runner.test.ts`: 15/15 pass (new: "still starting" → fallback cards on the fork, other public cards refused with the starting message, ready/state say "starting"; a Gorget that can't start stays "starting", is retried, and nothing answers meanwhile).
+  2. Real Sepolia mode: the runner answered after **17 s** (before: refused to start). While loading: honest purchase paid on the private fork, labelled "public chain unavailable: Gorget still starting"; `normal-payment` refused with the starting message.
+  3. The public Gorget was ready after **1,151 s (~19 min)**, first attempt. That's slower than the ~10 min estimate; the public RPC throttles the ~2,160 log requests.
+  4. **Rehearsal on real Base Sepolia, 5 rounds: 30/30 passed, 0 fallbacks.** Median / max: honest purchase 5.7 / 6.7 s (includes on-chain settlement); wrong recipient 2.8 / 2.9 s; overpays 0.5 / 0.6 s; blank cheque 0.3 / 0.5 s; 20 at once 5.7 / 5.8 s; stolen key 0.6 / 0.6 s. Cost: 5 × 0.01 test USDC + gas.
+  5. Main demo page rebuilt (amber "starting" banner).
+- **Follow-up idea (not done):** save Gorget's history to disk so a restart only reads new blocks (minutes → seconds). Useful for the Oracle server.
+- **What:** the runner no longer waits for the public-chain Gorget before starting. That Gorget keeps loading in the background (up to 30 min, retried every 30 s if it fails), and the rest of the demo works meanwhile.
+- **Why:** found in Step 24. The public RPC allows 200 blocks per log request, so rebuilding 24 h of history takes ~2,160 requests (~10 min); the runner waited only 60 s and refused to start. Any server restart (Oracle later) would hit this.
+- **While it loads (fail closed throughout):**
+  - Walkthrough screens 1–2 (fallback cards) go straight to the private copy, labelled "public chain unavailable: Gorget still starting".
+  - Other public cards refuse with "Gorget on the public chain is still starting… try again in a few minutes". Nothing is approved.
+  - `/api/ready` and `/api/state` say "starting" (with how long so far); the main page banner says so.
+- **Files:** `acceptance/lib/server.ts` (configurable wait), `acceptance/runner/targets.ts` (background start + status), `acceptance/runner/server.ts` (starting-aware run/ready/state), `web/app/page.tsx` (banner text), `acceptance/runner.test.ts`.
+- **Checks:** runner tests green (new: a public Gorget that is "starting" → fallback + refusal message + ready/state say starting); runner starts in Sepolia mode within ~1 min; after the background load finishes, the rehearsal passes with screens 1–2 on real Base Sepolia.
+- **Undo:** `git checkout --` the files above.
+
+## Step 26: Gorget saves its 24 h history to disk, so a restart takes seconds (3 Dec 2026)
+- **Status:** DONE (3 Dec 2026; approved: "okay save it.")
+- **Progress (3 Dec 2026):**
+  1. Rust: new `history_cache.rs` (binding, load + validate, atomic save, 24 h window); `ledger.rs` and `agent.rs` resume from it and save after each complete sync; `HISTORY_CACHE_DIR` in `config.rs`; wired in `check.rs` (binding includes keccak256 of the policy file).
+  2. Runner: every Gorget it starts gets `HISTORY_CACHE_DIR = <data dir>/history` (the private fork's data dir is wiped on each reset anyway).
+  3. Tests: Rust unit tests **31/31** (5 new: good cache used; other setup ignored (Safe, guard, wallet, token, start block, policy, kind, version); different block hash / missing / ahead ignored; older than 24 h ignored; atomic save round-trip, damaged file detected). `runner.test.ts` **16/16** (new: restart resumes from saved history for ledger AND agent with identical totals; damaged cache → "not used", full re-read, identical totals). Full acceptance suite **36/36**.
+  4. **Real Base Sepolia:** first start (no cache) ready after **1,167 s**; cache files 434 B (ledger) and 1.2 KB (agent). **Restart: public Gorget ready after 19 s** (runner answering at 26 s). Totals identical before and after (treasury $0.00 / 0 tx in the last hour; agent $0.05). Rehearsal round after the restart: 6/6 passed, 0 fallbacks.
+- **What:** Gorget (Rust) saves a small history cache and, on restart, reads only the blocks since the save instead of the whole 24 h.
+- **Why:** a public-chain restart took 19 min. Two parts each re-read 24 h in 200-block requests (~2,160 each): the treasury spending ledger (Safe `ExecutionSuccess/Failure`) and the agent's payment history (USDC `Transfer` / `AuthorizationUsed` of the agent wallet). Needed for the Oracle server, which will restart sometimes.
+- **Design (fail closed):**
+  - New optional setting `HISTORY_CACHE_DIR`. If unset, nothing changes. Files: `ledger-cache.json` and `agent-history-cache.json`, a few KB normally (under ~300 KB at the demo's limits).
+  - Each file stores the entries of the last 24 h (time, amount, tx) plus "read up to block N" and **block N's hash**, and what it belongs to: Safe, guard, agent wallet, token, `LEDGER_START_BLOCK` and a hash of the policy file.
+  - **Loaded only if everything matches.** Any mismatch, unreadable file, or block N's hash on the chain differing from the saved one (a different chain, a reverted local fork or a reorg) → the cache is **ignored** and the full 24 h is re-read, as today. Never a partial history.
+  - If the cache is older than 24 h, it's ignored too (a full read is then no slower).
+  - Saved after each successful sync (write to a temp file, then rename, so a crash never leaves half a file). If saving fails, it's logged and correctness is unaffected (the cache is only a speed-up).
+  - Not saved: the list of used agent nonces. After a restart, a reservation that was used just before stays counted until it expires (≤ 5 min). That's the safe direction: it counts more, never less.
+- **Files:** `gorget-rs/gorget-server/src/{history_cache.rs (new), ledger.rs, agent.rs, check.rs, config.rs}`, `acceptance/runner/targets.ts` (set the dir for the public target), tests.
+- **Checks:**
+  - Rust unit tests for loading: good cache; wrong Safe; wrong policy; hash mismatch; corrupt file; too old.
+  - The full acceptance suite stays green.
+  - Real Sepolia: the first start reads 24 h; a restart is ready in seconds, with the same spent-today / agent totals as before the restart.
+- **Undo:** unset `HISTORY_CACHE_DIR` (behaviour returns to today's); `git checkout --` the files.
+
+## Step 27: make the Safe treasury demo public-ready (planned 3 Dec 2026)
+- **Status:** DONE (3 Dec 2026; approved: "fix the stuck gorget first, then step 27")
+- **Progress (3 Dec 2026):**
+  1. `targets.ts`: the public Safe's `maxTxPerHour` changed from 60 to **15**.
+  2. `server.ts`: total caps on real-chain runs: 60/hour and 300/day (option `publicRuns`). A public card over the cap gets HTTP 503 with "The public demo has reached its limit for now…" (503, not 429, so the website shows the message). Walkthrough cards fall back to the private copy ("public demo limit reached"). Private-copy cards are not capped. Refused and fallback runs are not counted. `/api/state` shows `publicRuns {lastHour, perHour, lastDay, perDay}`.
+  3. New runner test (caps 2/hour and 3/day): passes. Runner suite **18/18**.
+  4. **Real Base Sepolia:** restart with the new policy: the old history cache was ignored (policy changed), as expected; full read, ready after **1,172 s** (one time only). State: "transactions this hour 1 of 15". A real "Normal payment": ALLOW → executed. Afterwards: 2 of 15, $200 of $50,000 today, public runs 1/60 per hour, 1/300 per day.
+- **What:**
+  1. The public demo Safe's hourly limit (`maxTxPerHour`, rule R9) changes from 60 to **15** (`acceptance/runner/targets.ts`, `publicTarget`). The daily cap stays at 50,000 USDC. At most 15 × 24 × 100 USDC = 36,000/day can flow from the allowed cards, so the cap is never hit by normal use, and "Too large" (60,000) still fails R7 and R8. The private-copy cards ("Splitting", "Daily cap") keep the strict 5/hour so they still show the real limits.
+  2. Total caps on runs that touch the **real chain**, for all visitors together: **60 per hour and 300 per day** (`acceptance/runner/server.ts`). Once a cap is reached, public cards answer "The public demo has reached its limit for now; try again later". Private-copy cards keep working. This comes on top of the existing 1 run per 5 s per visitor.
+- **Why:** all visitors share one demo Safe. With a low hourly limit, the 6th visitor in an hour would see BLOCK and think the demo is broken. Without total caps, one person could use up our test ETH and USDC.
+- **Side effect:** the policy file changes, so the saved history (Step 26) no longer matches and is ignored **once**. The first restart after this change re-reads the full 24 h (about 19 min); later restarts take seconds again.
+- **Files:** `acceptance/runner/targets.ts`, `acceptance/runner/server.ts`, `acceptance/runner.test.ts`, STEPS.md.
+- **Checks:**
+  - new runner tests: the hourly and daily total caps refuse public runs once reached, while local cards still run
+  - the runner tests and the full acceptance suite stay green
+  - on real Sepolia, after the restart, the website shows "Transactions this hour: x of 15" and "Normal payment" still executes
+- **Undo:** set 60 back in `targets.ts`, remove the caps in `server.ts` (`git checkout --` the files).
+
+## Step 28: public Gorget stops answering after a long gap; make it recover on its own (3 Dec 2026)
+- **Status:** DONE (3 Dec 2026; approved: "fix the stuck gorget first, then step 27")
+- **Cause found:** Gorget was not frozen; it recovered on its own at about 22:30. It only read new blocks when a request arrived. After 8 quiet hours, the first request had to read about 8 h of blocks for both the spending ledger and the agent history (about 1,440 log requests of 200 blocks each on the public RPC) while holding Gorget's lock, so for about 5 min nothing answered. The same would happen on a server every morning after a quiet night.
+- **Data use (measured 3 Dec 2026):** the keeper makes 6 RPC requests every 2 s, about 9 KB per round: ≈ 390 MB/day, ≈ 12 GB/month (Oracle free tier: 10 TB/month out). It could be cut about 10× (a 15 s interval and one shared "latest block" read). **The user decided to leave it as is for the prototype**; production will run elsewhere.
+- **Fix (Rust):**
+  - `Ledger::sync_bounded` / `AgentCosigner::sync_bounded` read at most 10 log ranges per turn (`CHUNKS_PER_TURN`), keep their progress, and return "catching up on history: N blocks to go; blocked until up to date" if more is left.
+  - `/check` (R8/R9 then block with that reason), `/agent/cosign` (AR7 refuses), `/ledger` and `/health` (status "degraded" with the reason) all use the bounded version: fail closed, answered in seconds.
+  - The removal watcher is bounded too, and now keeps its progress per range.
+  - New background keeper (`main.rs`, `Gorget::keep_up`): every 2 s it brings the watcher, ledger and agent history up to date; while behind, it repeats every 0.1 s, releasing the lock in between.
+  - Startup still reads fully before listening, as before.
+- **Results:**
+  - New runner test "long quiet gap": mines 60,000 blocks (about 17 h) and sends no requests. It **failed on the old build** (history stayed 60,000 blocks behind) and **passes on the new one** (the keeper catches up by itself; health answers in under 10 s).
+  - Rust 31/31, runner 17/17, acceptance 36/36.
+  - **Real Base Sepolia:** restart ready after 28 s. With no requests for 60 s, the history files were re-saved every few seconds, and the ledger was 7 blocks (about 1.5 s) behind the chain; health answered in 2.2 s. A real "Normal payment" was allowed and executed. The decision took 7.0 s, the same as earlier real-chain runs (6.6–8.3 s, simulation reads over the public RPC).
+- **What was seen:** at 22:26, public Gorget (port 8811) accepted connections but answered nothing (health timed out at 90 s), with almost no CPU. Its last history save was at 14:28, so there had been about 8 h without a sync (laptop asleep?). All public cards were blocked: fail closed, but stuck.
+- **Plan:** (1) find where it waits (code reading + a reproduction on the local chain); (2) fix it so a long gap or a network drop gives a clear error or a bounded catch-up, never an endless hang, with the lock never held for minutes; (3) a test that reproduces it.
+- **Files:** to be decided after the diagnosis (likely `gorget-rs/gorget-server/src/{ledger.rs, agent.rs, check.rs}`).
+- **Check:** the reproduction test fails before the fix and passes after; Rust, runner and acceptance tests stay green; real Sepolia: health answers after a simulated long gap.
+- **Undo:** `git checkout --` the changed files.
+
+## Step 29: the demo on an Oracle Cloud free server, for meetings (planned 3 Dec 2026)
+- **Status:** PLANNED. Decisions made; waiting for the Oracle account and VM.
+- **Decisions (3 Dec 2026):**
+  - Address: a **free DuckDNS name** with an https certificate (Caddy).
+  - **Free only**, no Pay As You Go. Reclaim risk accepted; the setup script makes a rebuild about 1 hour.
+  - Commit and push the current work: **yes** (done first; secret scan: 0 `.env` keys in 19 files; the only 64-hex match is Anvil's public test key, already committed).
+  - Who runs the commands: the user asked which is better; recommended Claude over SSH.
+- **What:** run the demo runner, both Gorgets, the private chain copy and the website on one Oracle "Always Free" server, reachable at an https address, starting by itself after a reboot or crash.
+- **Facts checked (3 Dec 2026, Oracle's "Always Free Resources" page):**
+  - Ampere A1 (ARM): **2 OCPUs and 12 GB in total** (many blogs say 4/24; Oracle's own page says 2/12).
+  - AMD micro: 1/8 OCPU and 1 GB. Too small: the demo needs ~0.5 GB plus building Rust.
+  - 200 GB of disk in total. 10 TB/month outbound data (ours: ~12 GB/month).
+  - Must be in the **home region**, which can't be changed later.
+  - "Out of host capacity" errors happen.
+  - **Idle reclaim:** if 95th-percentile CPU < 20%, network < 20% and (A1) memory < 20% over 7 days, Oracle may reclaim the server. Our demo is idle most of the time, so the risk is real.
+  - Upgrading to Pay As You Go: "Oracle doesn't charge for Always Free resources". Whether that also exempts the server from reclaim is not stated by Oracle.
+  - The GitHub repo `Abishek129/gorget-website` is **public** (it contains no secrets; checked in Step 23).
+- **Design:**
+  - One VM: A1.Flex, 2 OCPU / 12 GB, Ubuntu 24.04 (ARM), 50 GB disk, in a region near India (Mumbai or Hyderabad).
+  - Only ports 22 (SSH, key only), 80 and 443 open (Oracle network rules and the server firewall). Gorget, the runner and the chains listen on 127.0.0.1 only.
+  - Caddy in front: automatic HTTPS certificate; forwards to the website (:3000), which forwards `/api` to the runner, as today.
+  - systemd services: `gorget-demo` (runner + Gorgets + private chain copy) and `gorget-web` (Next.js). `Restart=always`, start at boot.
+  - Code: commit + push the current work (needs the user's OK), then clone that exact commit on the server.
+  - Build on the server: Rust release, `forge build`, `npm ci --ignore-scripts` + `npm audit`. Same pinned tool versions as the laptop.
+  - Secrets: copy `.env` (Base Sepolia test keys only) by `scp`, `chmod 600`. Never in git, never printed.
+  - **The laptop demo and the server must not run on the public chain at the same time** (same approver key → nonce clashes). The laptop can still use `RUNNER_PUBLIC=local`.
+  - Abuse limits are already in place (1 run / 5 s per visitor; 60/h and 300/day on the real chain; Step 27). Check that the visitor's real IP reaches the runner through Caddy → website and can't be faked.
+  - A repeatable setup script `scripts/server-setup.sh`, so a reclaimed or broken server is rebuilt in about an hour (nothing on the server is irreplaceable: code is in git, keys are in `.env`, history is re-read from the chain).
+- **Who does what:**
+  - User: create the Oracle account (card for identity check), choose the home region, create the VM with the SSH public key I generate, open ports 80/443 in the network rules (I give exact clicks), optional Pay As You Go upgrade with a budget alert.
+  - Me: everything on the server over SSH, after each part is approved.
+- **Checks:**
+  - from outside, `https://<address>` loads; `/agents` and the treasury page work
+  - `scripts/agent-walkthrough-check.ts` against the server: all pass
+  - after `sudo reboot`, everything comes back by itself
+  - a port scan from outside shows only 22/80/443
+  - no key in any public response
+  - the next day: health still ok and the history keeper up to date
+- **Undo:** stop and delete the VM in Oracle's console. Nothing on-chain changes; the laptop demo keeps working.

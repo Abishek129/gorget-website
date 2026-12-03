@@ -4,6 +4,7 @@
 //! Time is chain time (block timestamps).
 use crate::config::EthOutflowSource;
 use crate::eth::{self, tag, R};
+use crate::history_cache::{self, Binding, Cache};
 use crate::policy::{token_to_micro_usd, wei_to_micro_usd, Policy};
 use crate::rules::LedgerSummary;
 use alloy_primitives::{Address, B256, U256};
@@ -22,7 +23,15 @@ const TOPIC_SAFE_MULTISIG_TX: B256 = alloy_primitives::b256!("66753cd2356569ee08
 const DAY: u64 = 86_400;
 const HOUR: u64 = 3_600;
 
-#[derive(Clone, Debug, PartialEq)]
+/// Step 28: log ranges read per turn while holding Gorget's lock (public RPC: ~0.3 s each → a few seconds).
+pub const CHUNKS_PER_TURN: u64 = 10;
+pub const CATCHING_UP: &str = "catching up on history";
+pub fn catching_up(blocks_left: u64) -> String {
+    format!("{CATCHING_UP}: {blocks_left} blocks to go; blocked until up to date")
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
     pub safe_tx_hash: B256,
     pub tx_hash: B256,
@@ -42,6 +51,9 @@ pub struct Ledger {
     next_block: Option<u64>,
     latest_timestamp: u64,
     pub last_synced_block: Option<u64>,
+    /// Optional on-disk cache (Step 26): file + what it must belong to; last block saved.
+    cache: Option<(String, Binding)>,
+    saved_block: Option<u64>,
 }
 
 fn topic_addr(t: &Value) -> R<Address> {
@@ -51,7 +63,13 @@ fn topic_addr(t: &Value) -> R<Address> {
 impl Ledger {
     /// `start_block`: at or before the Safe's deployment (LEDGER_START_BLOCK); proven in `init`.
     pub fn new(safe: Address, policy: Policy, start_block: u64, chunk: u64, eth_source: EthOutflowSource) -> Self {
-        Ledger { safe, policy, start_block, chunk: chunk.max(1), eth_source, entries: HashMap::new(), next_block: None, latest_timestamp: 0, last_synced_block: None }
+        Ledger { safe, policy, start_block, chunk: chunk.max(1), eth_source, entries: HashMap::new(), next_block: None, latest_timestamp: 0, last_synced_block: None, cache: None, saved_block: None }
+    }
+
+    /// Use (and keep up to date) an on-disk cache of the 24 h history. See history_cache.rs.
+    pub fn with_cache(mut self, file: String, binding: Binding) -> Self {
+        self.cache = Some((file, binding));
+        self
     }
 
     /// Prove start_block is not after the Safe's deployment, then do the first sync. Err → refuse to start.
@@ -64,18 +82,47 @@ impl Ledger {
                 return Err(format!("LEDGER_START_BLOCK {} is after the Safe was deployed", self.start_block));
             }
         }
+        if let Some((file, binding)) = self.cache.clone() {
+            let (latest, ts, _) = eth::block(rpc, json!("latest"))?;
+            let window = self.first_block_of_window(rpc, latest, ts)?;
+            match history_cache::load::<Entry>(&file, &binding, rpc, latest, window) {
+                Ok(c) => {
+                    eprintln!("ledger: resuming from saved history (read up to block {}, {} entries); reading only newer blocks", c.synced_block, c.entries.len());
+                    for e in c.entries {
+                        self.entries.insert(e.tx_hash, e);
+                    }
+                    self.next_block = Some(c.synced_block + 1);
+                }
+                Err(why) => {
+                    eprintln!("ledger: saved history not used ({why}); reading the full 24 h");
+                    self.next_block = Some(window);
+                }
+            }
+        }
         self.sync(rpc)
     }
 
     /// Bring the history up to the latest block. Err on any problem.
     pub fn sync(&mut self, rpc: &Rpc) -> R<()> {
-        let (latest, ts, _) = eth::block(rpc, json!("latest"))?;
+        self.sync_bounded(rpc, u64::MAX)
+    }
+
+    /// Like `sync`, but reads at most `max_chunks` log ranges (Step 28), so the caller holds Gorget's lock for
+    /// seconds, never minutes. If more is left: progress is kept and Err("catching up …") is returned, so a
+    /// decision made now fails closed; the background keeper (main.rs) continues where this stopped.
+    pub fn sync_bounded(&mut self, rpc: &Rpc, max_chunks: u64) -> R<()> {
+        let (latest, ts, latest_block) = eth::block(rpc, json!("latest"))?;
         self.latest_timestamp = ts;
         if self.next_block.is_none() {
             self.next_block = Some(self.first_block_of_window(rpc, latest, ts)?);
         }
         let mut from = self.next_block.unwrap_or(latest + 1);
+        let mut chunks = 0u64;
         while from <= latest {
+            if chunks == max_chunks {
+                return Err(catching_up(latest + 1 - from));
+            }
+            chunks += 1;
             let to = (from + self.chunk - 1).min(latest);
             let logs = rpc
                 .call("eth_getLogs", json!([{
@@ -92,7 +139,25 @@ impl Ledger {
         self.last_synced_block = Some(latest);
         let now = self.latest_timestamp;
         self.entries.retain(|_, e| e.timestamp + DAY >= now);
+        self.save_cache(latest, ts, &latest_block);
         Ok(())
+    }
+
+    /// Save after a complete sync. A failure is only logged: the cache is a speed-up, never a source of truth.
+    fn save_cache(&mut self, latest: u64, ts: u64, latest_block: &Value) {
+        let Some((file, binding)) = &self.cache else { return };
+        if self.saved_block == Some(latest) {
+            return;
+        }
+        let r = eth::b256(&latest_block["hash"]).and_then(|hash| {
+            let mut entries: Vec<Entry> = self.entries.values().cloned().collect();
+            entries.sort_by_key(|e| e.block);
+            history_cache::save(file, &Cache { binding: binding.clone(), synced_block: latest, synced_block_hash: hash, synced_timestamp: ts, entries })
+        });
+        match r {
+            Ok(()) => self.saved_block = Some(latest),
+            Err(e) => eprintln!("ledger: could not save history cache ({e}); continuing without it"),
+        }
     }
 
     pub fn summary(&self) -> LedgerSummary {

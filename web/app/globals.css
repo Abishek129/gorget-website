@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+/* Gorget brand palette (same as the marketing site). Used only by the /agents walkthrough. */
+@theme inline {
+  --color-ink: #07070a;
+  --color-ink-2: #0d0d11;
+  --color-ink-3: #15151b;
+  --color-bone: #ede8dc;
+  --color-muted: #a39d90;
+  --color-faint: #8a8478;
+  --color-gold: #d4af37;
+  --color-gold-soft: #f0d58a;
+  --color-gold-deep: #8a6d1d;
+  --color-allow: #5fbf8f;
+  --color-block: #e0655a;
+  --font-display: var(--font-fraunces), ui-serif, Georgia, serif;
+  --font-brand: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-code: var(--font-jetbrains), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 :root { color-scheme: light; }
 body { background: #f6f7f9; color: #0f172a; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }

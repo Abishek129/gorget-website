@@ -5,7 +5,7 @@ use crate::agent::{AgentCosigner, CosignError};
 use crate::approve::Approver;
 use crate::config::Config;
 use crate::eth::{self, checksum, R, BASE_SEPOLIA_CHAIN_ID};
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, CATCHING_UP, CHUNKS_PER_TURN};
 use crate::policy::{fmt_usd, parse_policy, Policy};
 use crate::rules::{evaluate, Reason, RuleInput};
 use alloy_primitives::{Address, Bytes, B256, U256};
@@ -161,7 +161,19 @@ impl Gorget {
         if cfg.eth_outflow_source == crate::config::EthOutflowSource::SafeEvent && !policy.eth_direct_payments_only {
             return Err("ETH_OUTFLOW_SOURCE=safe-event is only exact with policy ethDirectPaymentsOnly = true (rule R12)".into());
         }
+        // Step 26: optional history cache, bound to this exact setup (see history_cache.rs).
+        let binding = |kind: &str, agent: Option<(Address, Address)>| crate::history_cache::Binding {
+            version: crate::history_cache::VERSION, kind: kind.into(), safe: cfg.safe, guard: cfg.guard,
+            agent_wallet: agent.map(|a| a.0), token: agent.map(|a| a.1), start_block: cfg.ledger_start_block,
+            policy_hash: alloy_primitives::keccak256(raw.as_bytes()),
+        };
+        let cache_for = |kind: &str, agent: Option<(Address, Address)>| {
+            cfg.history_cache_dir.as_ref().map(|d| (crate::history_cache::path(d, kind), binding(kind, agent)))
+        };
         let mut ledger = Ledger::new(cfg.safe, policy.clone(), cfg.ledger_start_block, cfg.log_range_blocks, cfg.eth_outflow_source);
+        if let Some((file, b)) = cache_for("ledger", None) {
+            ledger = ledger.with_cache(file, b);
+        }
         ledger.init(&rpc)?;
         let watch_from = eth::block_number(&rpc)?;
         let sim = Simulator::new(&cfg.real_rpc_url, cfg.guard);
@@ -169,7 +181,7 @@ impl Gorget {
             (Some(wallet), Some(key)) => {
                 let ap = policy.agent.as_ref().ok_or("AGENT_WALLET_ADDRESS is set but the policy has no `agent` section")?;
                 let info = policy.tokens.get(&ap.token).cloned().ok_or("agent.token is not priced")?;
-                Some(AgentCosigner::start(&rpc, key, *wallet, cfg.safe, ap, info, cfg.reservations_file.clone(), cfg.ledger_start_block, cfg.log_range_blocks)?)
+                Some(AgentCosigner::start(&rpc, key, *wallet, cfg.safe, ap, info, cfg.reservations_file.clone(), cfg.ledger_start_block, cfg.log_range_blocks, cache_for("agent", Some((*wallet, ap.token))))?)
             }
             _ => None,
         };
@@ -201,15 +213,19 @@ impl Gorget {
     }
 
     /// A3.3: shout when someone schedules the guard's removal.
-    pub fn watch_removals(&mut self) {
-        let r = (|| -> R<()> {
+    /// Returns true if it is still behind the chain.
+    pub fn watch_removals(&mut self) -> bool {
+        let r = (|| -> R<bool> {
             let latest = eth::block_number(&self.rpc)?;
             if latest < self.watch_from {
-                return Ok(());
+                return Ok(false);
             }
+            // Step 28: at most CHUNKS_PER_TURN ranges per call, progress kept per range (the keeper calls again).
             let mut logs: Vec<Value> = vec![];
             let mut from = self.watch_from;
-            while from <= latest {
+            let mut chunks = 0u64;
+            while from <= latest && chunks < CHUNKS_PER_TURN {
+                chunks += 1;
                 let to = (from + self.cfg.log_range_blocks - 1).min(latest);
                 let chunk = self.rpc.call("eth_getLogs", json!([{
                     "address": format!("{:#x}", self.cfg.guard), "fromBlock": eth::tag(from), "toBlock": eth::tag(to),
@@ -228,12 +244,34 @@ impl Gorget {
                     checksum(self.cfg.safe), a["readyAt"].as_str().unwrap_or("?"), a["txHash"].as_str().unwrap_or("?"));
                 self.removal_alerts.push(a);
             }
-            self.watch_from = latest + 1;
-            Ok(())
+            self.watch_from = from;
+            Ok(from <= latest)
         })();
-        if let Err(e) = r {
-            eprintln!("removal watcher error: {e}");
+        match r {
+            Ok(behind) => behind,
+            Err(e) => {
+                eprintln!("removal watcher error: {e}");
+                false
+            }
         }
+    }
+
+    /// Step 28: the background keeper (main.rs) calls this every 2 s, so the history is always current and the
+    /// first request after a quiet night doesn't have to read hours of blocks. Each call holds the lock for at
+    /// most a few log ranges per part. Returns true if any part is still behind (the keeper then calls again soon).
+    pub fn keep_up(&mut self) -> bool {
+        let mut behind = self.watch_removals();
+        for r in [
+            self.ledger.sync_bounded(&self.rpc, CHUNKS_PER_TURN),
+            match self.agent.as_mut() { Some(a) => a.sync_bounded(&self.rpc, CHUNKS_PER_TURN), None => Ok(()) },
+        ] {
+            match r {
+                Ok(()) => {}
+                Err(e) if e.starts_with(CATCHING_UP) => behind = true,
+                Err(e) => eprintln!("history keeper: {e}"),
+            }
+        }
+        behind
     }
 
     /// Ok(response) for every valid request (allow OR block). Err only for invalid input.
@@ -260,9 +298,11 @@ impl Gorget {
         let t1 = Instant::now();
 
         let real_nonce = eth::storage(&self.rpc, safe, U256::from(SLOT_NONCE)).ok();
-        let ledger = match self.ledger.sync(&self.rpc) {
+        // Step 28: bounded, so a long gap never holds the lock for minutes; still behind → R8/R9 block (fail closed).
+        let mut ledger_error: Option<String> = None;
+        let ledger = match self.ledger.sync_bounded(&self.rpc, CHUNKS_PER_TURN) {
             Ok(()) => Some(self.ledger.summary()),
-            Err(e) => { eprintln!("ledger sync failed: {e}"); None }
+            Err(e) => { eprintln!("ledger sync: {e}"); ledger_error = Some(e); None }
         };
         let sim = self.sim.simulate(safe, &tx);
         let t2 = Instant::now();
@@ -271,6 +311,11 @@ impl Gorget {
 
         let mut allow = d.allow;
         let mut reasons: Vec<Reason> = d.reasons.clone();
+        if let Some(e) = &ledger_error {
+            for r in reasons.iter_mut().filter(|r| (r.rule == "R8" || r.rule == "R9") && r.message == "spending history unavailable") {
+                r.message = format!("spending history unavailable: {e}");
+            }
+        }
         let (mut approval_tx, mut expires_at, mut approval_ms) = (Value::Null, Value::Null, Value::Null);
         if allow {
             let r = (|| -> R<(B256, u64, f64)> {
@@ -345,9 +390,10 @@ impl Gorget {
     pub fn health(&mut self) -> Value {
         // Show the agent's CURRENT state: retire used / expired reservations first.
         let agent_sync = match self.agent.as_mut() {
-            Some(a) => a.sync(&self.rpc).err(),
+            Some(a) => a.sync_bounded(&self.rpc, CHUNKS_PER_TURN).err(),
             None => None,
         };
+        let ledger_sync = self.ledger.sync_bounded(&self.rpc, CHUNKS_PER_TURN).err();
         let mut out = json!({ "safe": checksum(self.cfg.safe), "guard": checksum(self.cfg.guard), "approver": checksum(self.approver.address) });
         let r = (|| -> R<Value> {
             let guard_now = Address::from_word(B256::from(eth::storage(&self.rpc, self.cfg.safe, U256::from_be_bytes(GUARD_SLOT.0))?.to_be_bytes::<32>()));
@@ -372,6 +418,12 @@ impl Gorget {
                 }),
             }))
         })();
+        // Step 28: while the history is catching up, nothing can be approved → report it (not "ok").
+        let catching_up = [&ledger_sync, &agent_sync].into_iter().flatten().find(|e| e.starts_with(CATCHING_UP)).cloned();
+        let r = match (r, catching_up) {
+            (Ok(_), Some(e)) => Err(e),
+            (r, _) => r,
+        };
         let extra = r.unwrap_or_else(|e| json!({ "status": "degraded", "error": e, "note": "all transactions are blocked while degraded" }));
         for (k, v) in extra.as_object().into_iter().flatten() {
             out[k] = v.clone();
@@ -380,7 +432,7 @@ impl Gorget {
     }
 
     pub fn ledger_view(&mut self) -> R<Value> {
-        self.ledger.sync(&self.rpc)?;
+        self.ledger.sync_bounded(&self.rpc, CHUNKS_PER_TURN)?;
         let s = self.ledger.summary();
         Ok(json!({
             "spent24hUsd": fmt_usd(s.spent_24h_micro_usd), "dailyCapUsd": fmt_usd(self.policy.daily_cap_micro_usd),

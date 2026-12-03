@@ -6,6 +6,7 @@ mod approve;
 mod check;
 mod config;
 mod eth;
+mod history_cache;
 mod ledger;
 mod policy;
 mod rules;
@@ -83,11 +84,13 @@ fn main() {
     let about = g.describe();
     let shared: Shared = Arc::new(Mutex::new(g));
 
-    // A3.3 watcher: every 2 s, look for RemovalScheduled events.
+    // Background keeper, every 2 s: the A3.3 removal watcher, plus (Step 28) the spending and agent histories, so
+    // they never fall hours behind during a quiet period. Each turn holds the lock for a few log ranges at most;
+    // while behind, turns follow each other quickly, with a short pause that lets requests in between.
     let w = shared.clone();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
-        w.lock().unwrap_or_else(|p| p.into_inner()).watch_removals();
+        let behind = w.lock().unwrap_or_else(|p| p.into_inner()).keep_up();
+        std::thread::sleep(if behind { Duration::from_millis(100) } else { Duration::from_secs(2) });
     });
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");

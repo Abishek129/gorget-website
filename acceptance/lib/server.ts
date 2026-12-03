@@ -24,7 +24,8 @@ function serverCommand(): { cmd: string[]; cwd: string; name: string } {
 export type Server = { url: string; name: string; output: string[]; stop(): Promise<void> };
 export type HttpResult = { unreachable: true } | { unreachable: false; status: number; body: any };
 
-export async function startServer(env: Record<string, string>, port: number): Promise<Server> {
+/** Start Gorget and wait until /health says ok (default 60 s; the public-chain Gorget may need much longer). */
+export async function startServer(env: Record<string, string>, port: number, o: { waitMs?: number } = {}): Promise<Server> {
   const { cmd, cwd, name } = serverCommand();
   const output: string[] = [];
   const child: ChildProcess = spawn(cmd[0]!, cmd.slice(1), {
@@ -37,7 +38,7 @@ export async function startServer(env: Record<string, string>, port: number): Pr
   process.once("exit", kill);
   const url = `http://127.0.0.1:${port}`;
 
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < Math.ceil((o.waitMs ?? 60_000) / 250); i++) {
     if (child.exitCode !== null) throw new Error(`Gorget server exited (code ${child.exitCode}):\n${output.join("\n")}`);
     const h = await get(url, "/health");
     if (!h.unreachable && h.status === 200 && h.body?.status === "ok") {

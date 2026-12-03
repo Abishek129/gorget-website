@@ -93,7 +93,7 @@ export default function Page() {
           </p>
         )}
         {runnerDown && <Banner tone="red">The demo is unreachable right now. (With Gorget unreachable, every transaction is blocked: that is the fail-closed design.)</Banner>}
-        {gorgetDown && <Banner tone="red">Gorget unavailable → all transactions are blocked (fail closed).</Banner>}
+        {gorgetDown && <Banner tone={state.gorget?.status === "starting" ? "amber" : "red"}>{state.gorget?.status === "starting" ? state.gorget.note : "Gorget unavailable → all transactions are blocked (fail closed)."}</Banner>}
         {state?.removalScheduled && <Banner tone="red">🚨 Guard removal scheduled: allowed from {new Date(Number(state.removalScheduled.readyAt) * 1000).toLocaleString()}. If this wasn't the owners, they must cancel it now.</Banner>}
         {state?.warnings?.length > 0 && <Banner tone="amber">Test funds are running low ({state.warnings.join("; ")}). Public cards may pause until topped up.</Banner>}
       </header>

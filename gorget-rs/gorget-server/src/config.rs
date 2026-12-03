@@ -24,6 +24,8 @@ pub struct Config {
     /// Where the ledger reads ETH outflows of past executions: a call trace (needs debug_traceTransaction)
     /// or the Safe's own SafeMultiSigTransaction event (needs policy ethDirectPaymentsOnly = true).
     pub eth_outflow_source: EthOutflowSource,
+    /// Optional folder for the 24 h history cache (Step 26): restarts then read only new blocks. Unset = no cache.
+    pub history_cache_dir: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +107,7 @@ impl Config {
             reservations_file: get("AGENT_RESERVATIONS_FILE").unwrap_or_else(|| "data/agent-reservations.json".into()),
             log_range_blocks,
             eth_outflow_source,
+            history_cache_dir: get("HISTORY_CACHE_DIR"),
         })
     }
 }

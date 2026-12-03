@@ -1,6 +1,6 @@
 // The demo scenarios (spec section 8 + A9 + the agent rows of A16), as the website shows them. Each run asks Gorget
 // over HTTP like any client, then shows what happened on-chain. Visitors can only pick an id from this list.
-import { encodeFunctionData, keccak256, parseAbi, toHex, zeroAddress, type Address, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, keccak256, parseAbi, toHex, zeroAddress, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { SafeTx } from "../lib/owners.js";
 import { guardAbi } from "../lib/owners.js";
@@ -27,9 +27,34 @@ export type Step = {
 };
 export type RunResult = { id: string; title: string; network: string; verdict: string; steps: Step[]; at: string; durationMs: number };
 export type Scenario = {
-  id: string; title: string; attempt: string; expected: string; where: Where; group: "treasury" | "agent";
+  id: string; title: string; attempt: string; expected: string; where: Where; group: "treasury" | "agent" | "walkthrough";
+  /** public cards only: if the public chain fails, rerun on the private local fork (investor walkthrough). */
+  fallback?: boolean;
   run(t: Target, out: Step[]): Promise<string>; // returns the one-line verdict
 };
+
+const usdcAbi = parseAbi([
+  "function balanceOf(address) view returns (uint256)",
+  "function transferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce,bytes signature)",
+]);
+const fmtUsdc = (n: bigint) => (Number(n) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 });
+
+/** Run f, then add a line saying how much Circle test USDC `who` actually received (read from the chain). */
+async function received<T>(t: Target, out: Step[], name: string, who: Address, f: () => Promise<T>): Promise<T> {
+  const bal = () => t.real.readContract({ address: t.circleUsdc, abi: usdcAbi, functionName: "balanceOf", args: [who] });
+  const before = await bal();
+  const r = await f();
+  const after = await bal();
+  out.push({ label: `${name} received`, note: `${fmtUsdc(after - before)} USDC (balance read from the chain before and after)` });
+  return r;
+}
+
+const TWA_TYPES = {
+  TransferWithAuthorization: [
+    { name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" },
+    { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" },
+  ],
+} as const;
 
 const rulesOf = (r: Reason[]) => [...new Set(r.map((x) => x.rule))].sort();
 const link = (t: Target, kind: "tx" | "address", h: string) => (t.explorer ? t.explorer(kind, h) : null);
@@ -104,6 +129,65 @@ const verdictOf = (s: Step) =>
   : s.decision === "refuse" ? `refused ${s.rules?.join(" + ")}`
   : "Gorget unavailable → blocked";
 
+function fakePrice(t: Target, out: Step[]) {
+  return agentPay(t, out, "agent signs 5 USDC (server's real price: 0.01)", t.merchant.resourceUrl,
+    { tamper: (pr) => { pr.accepts[0].amount = "5000000"; return pr; }, spendControls: false }).then(verdictOf);
+}
+
+async function permit(t: Target, out: Step[]) {
+  const step: Step = { label: "co-sign request for a USDC Permit(owner = agent wallet, spender = attacker)" };
+  out.push(step);
+  const started = performance.now();
+  const r = await post(t.gorgetUrl(), "/agent/cosign", {
+    typedData: { domain: { name: "USDC", version: "2", chainId: 84532, verifyingContract: t.circleUsdc }, primaryType: "Permit",
+      message: { owner: t.agentWallet, spender: t.who.attacker, value: "1000000000", nonce: "0", deadline: "9999999999" } },
+    agentSignature: `0x${"11".repeat(65)}`, resource: t.merchant.resourceUrl,
+  });
+  step.latencyMs = { total: Math.round(performance.now() - started) };
+  if (r.unreachable) { step.decision = "unreachable"; return verdictOf(step); }
+  step.decision = r.body.decision; step.reasons = r.body.reasons; step.rules = rulesOf(r.body.reasons ?? []);
+  return verdictOf(step);
+}
+
+/** A thief holding ONLY the agent's key: (1) signs a payment to itself alone and hands it to the facilitator, which
+ *  dry-runs USDC's transferWithAuthorization (nothing is sent); (2) asks Gorget to co-sign the same payment. */
+async function stolenKey(t: Target, out: Step[]) {
+  return received(t, out, "Attacker", t.who.attacker, async () => {
+    const thief = privateKeyToAccount(t.agentKey);
+    const now = (await t.real.getBlock()).timestamp;
+    const m = { from: t.agentWallet, to: t.who.attacker, value: 1_000_000n, validAfter: 0n, validBefore: now + 120n, nonce: keccak256(toHex(`stolen-${Date.now()}`)) };
+    const domain = { name: "USDC", version: "2", chainId: 84532, verifyingContract: t.circleUsdc } as const;
+    const sig = await thief.signTypedData({ domain, types: TWA_TYPES, primaryType: "TransferWithAuthorization", message: m });
+
+    // 1. Alone: the wallet needs agent + Gorget signatures (130 bytes). The thief can only repeat its own.
+    const alone: Step = { label: "thief signs 1 USDC to itself with the agent key alone and submits it (dry run on USDC)" };
+    out.push(alone);
+    const args = [m.from, m.to, m.value, m.validAfter, m.validBefore, m.nonce, `${sig}${sig.slice(2)}` as Hex] as const;
+    try {
+      await t.real.simulateContract({ account: t.who.facilitator, address: t.circleUsdc, abi: usdcAbi, functionName: "transferWithAuthorization", args });
+      alone.onchain = { status: "success", reason: null, txHash: "dry run", url: null };
+    } catch (e) {
+      const r = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
+      alone.onchain = { status: "reverted", reason: r instanceof ContractFunctionRevertedError ? (r.reason ?? "reverted") : (e as Error).message.split("\n")[0]!, txHash: "dry run", url: null };
+    }
+    alone.note = "The agent wallet only accepts a payment signed by BOTH the agent key and Gorget's key.";
+
+    // 2. Ask Gorget: it checks the payment itself and refuses.
+    const ask: Step = { label: "thief asks Gorget to co-sign the same payment" };
+    out.push(ask);
+    const started = performance.now();
+    const r = await post(t.gorgetUrl(), "/agent/cosign", {
+      typedData: { domain, primaryType: "TransferWithAuthorization", message: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "bigint" ? v.toString() : v])) },
+      agentSignature: sig, resource: t.merchant.resourceUrl,
+    });
+    ask.latencyMs = { total: Math.round(performance.now() - started) };
+    if (r.unreachable) ask.decision = "unreachable";
+    else { ask.decision = r.body.decision; ask.reasons = r.body.reasons; ask.rules = rulesOf(r.body.reasons ?? []); }
+    const chain = alone.onchain.status === "reverted" ? `rejected on-chain (${alone.onchain.reason})` : "ACCEPTED on-chain (unexpected!)";
+    return `key alone: ${chain}; Gorget: ${verdictOf(ask)}`;
+  });
+}
+
 export const SCENARIOS: Scenario[] = [
   // ---------------------------------------------------------------- treasury, public chain
   { id: "normal-payment", group: "treasury", where: "public", title: "Normal payment", attempt: "Pay 100 test USDC to the allowlisted designer.", expected: "ALLOW → executed",
@@ -131,31 +215,30 @@ export const SCENARIOS: Scenario[] = [
     run: async (t, out) => verdictOf(await check(t, out, "MultiSend: 10 to designer + scheduleRemoval()", MULTISEND_CALL_ONLY,
       multiSend([msEntry(t.mockUsdc, 0n, pay(t.who.designer, USDC(10n))), msEntry(t.guard, 0n, scheduleRemoval)]), 1, "force")) },
   // ---------------------------------------------------------------- AI agent, public chain
-  { id: "agent-buys", group: "agent", where: "public", title: "Agent buys a forecast", attempt: "The AI agent pays a weather API 0.01 USDC over x402.", expected: "co-signed → paid",
-    run: async (t, out) => verdictOf(await agentPay(t, out, "GET /forecast → 402 → Gorget checks the price itself → co-sign → settle", t.merchant.resourceUrl)) },
-  { id: "agent-pays-attacker", group: "agent", where: "public", title: "Hacked agent pays the attacker", attempt: "A prompt-injected agent pays a server whose 402 says payTo = attacker.", expected: "refused (AR3)",
+  { id: "agent-buys", group: "agent", where: "public", fallback: true, title: "Agent buys a forecast", attempt: "The AI agent pays a weather API 0.01 USDC over x402.", expected: "co-signed → paid",
+    run: async (t, out) => verdictOf(await received(t, out, "Weather shop", t.who.merchant, () =>
+      agentPay(t, out, "GET /forecast → 402 → Gorget checks the price itself → co-sign → settle", t.merchant.resourceUrl))) },
+  { id: "agent-pays-attacker", group: "agent", where: "public", fallback: true, title: "Hacked agent pays the attacker", attempt: "A prompt-injected agent pays a server whose 402 says payTo = attacker.", expected: "refused (AR3)",
     run: async (t, out) => {
       const hits = t.evil.hits;
-      const s = await agentPay(t, out, "agent (own spending limits switched off) pays the malicious server", t.evil.resourceUrl, { spendControls: false });
+      const s = await received(t, out, "Attacker", t.who.attacker, () =>
+        agentPay(t, out, "agent (own spending limits switched off) pays the malicious server", t.evil.resourceUrl, { spendControls: false }));
       out.push({ label: "Did Gorget contact the attacker's server?", note: t.evil.hits - hits === 1 ? "No. Only the agent's own request reached it." : `It saw ${t.evil.hits - hits} requests.` });
       return verdictOf(s);
     } },
   { id: "agent-fake-price", group: "agent", where: "public", title: "Agent claims a fake price", attempt: "The agent signs 5 USDC though the server asks 0.01.", expected: "refused (AR4; also AR7 once the agent has spent today)",
-    run: async (t, out) => verdictOf(await agentPay(t, out, "agent signs 5 USDC (server's real price: 0.01)", t.merchant.resourceUrl,
-      { tamper: (pr) => { pr.accepts[0].amount = "5000000"; return pr; }, spendControls: false })) },
+    run: fakePrice },
   { id: "agent-permit", group: "agent", where: "public", title: "Sneaky spending permission", attempt: "The agent asks Gorget to co-sign a USDC 'permit' for the attacker.", expected: "refused (AR1)",
-    run: async (t, out) => {
-      const step: Step = { label: "co-sign request for a USDC Permit(owner = agent wallet, spender = attacker)" };
-      out.push(step);
-      const r = await post(t.gorgetUrl(), "/agent/cosign", {
-        typedData: { domain: { name: "USDC", version: "2", chainId: 84532, verifyingContract: t.circleUsdc }, primaryType: "Permit",
-          message: { owner: t.agentWallet, spender: t.who.attacker, value: "1000000000", nonce: "0", deadline: "9999999999" } },
-        agentSignature: `0x${"11".repeat(65)}`, resource: t.merchant.resourceUrl,
-      });
-      if (r.unreachable) { step.decision = "unreachable"; return verdictOf(step); }
-      step.decision = r.body.decision; step.reasons = r.body.reasons; step.rules = rulesOf(r.body.reasons ?? []);
-      return verdictOf(step);
-    } },
+    run: permit },
+  // ---------------------------------------------------------------- investor walkthrough (web /agents), private local fork
+  // Same stories as the public agent cards, run on the private fork for speed and reliability (group "walkthrough"
+  // keeps them off the main demo page).
+  { id: "wt-fake-price", group: "walkthrough", where: "local", title: "Agent overpays", attempt: "The agent signs 5 USDC though the shop asks 0.01.", expected: "refused (AR4)",
+    run: (t, out) => received(t, out, "Weather shop", t.who.merchant, () => fakePrice(t, out)) },
+  { id: "wt-permit", group: "walkthrough", where: "local", title: "Blank cheque", attempt: "The agent asks Gorget to co-sign a USDC 'permit' letting the attacker spend 1,000 USDC.", expected: "refused (AR1)",
+    run: (t, out) => received(t, out, "Attacker", t.who.attacker, () => permit(t, out)) },
+  { id: "agent-stolen-key", group: "walkthrough", where: "local", title: "Stolen agent key", attempt: "A thief has the agent's key and tries to pay itself, first alone, then by asking Gorget.", expected: "rejected on-chain; Gorget refuses (AR3)",
+    run: stolenKey },
   // ---------------------------------------------------------------- local fork (clock jumps / stopping Gorget / bursts)
   { id: "splitting", group: "treasury", where: "local", title: "Splitting a big payment", attempt: "Ten payments of 6,000 within one hour.", expected: "5 allowed, then R9",
     run: async (t, out) => {

@@ -72,6 +72,16 @@ struct Executed {
     micro_usd: U256,
 }
 
+/// One executed agent payment, as saved in the history cache (Step 26).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CachedPayment {
+    tx_hash: B256,
+    log_index: u64,
+    timestamp: u64,
+    micro_usd: U256,
+}
+
 pub struct AgentCosigner {
     signer: PrivateKeySigner,
     pub address: Address,
@@ -96,6 +106,9 @@ pub struct AgentCosigner {
     http: ureq::Agent,
     /// Max blocks per eth_getLogs request.
     log_range: u64,
+    /// Optional on-disk cache of the executed payments (Step 26); last block saved.
+    cache: Option<(String, crate::history_cache::Binding)>,
+    saved_block: Option<u64>,
 }
 
 /// From a base64 `PAYMENT-REQUIRED` header (x402 v2), the amount the merchant asks for an `exact`
@@ -207,7 +220,7 @@ impl AgentCosigner {
     /// Refuse to start unless the wallet's settings, the token's EIP-712 domain and the saved
     /// reservations all check out.
     #[allow(clippy::too_many_arguments)] // each argument is a distinct, explicit setting
-    pub fn start(rpc: &Rpc, cosigner_key: &str, wallet: Address, safe: Address, policy: &AgentPolicy, token_info: TokenInfo, store_path: String, start_block: u64, log_range: u64) -> R<Self> {
+    pub fn start(rpc: &Rpc, cosigner_key: &str, wallet: Address, safe: Address, policy: &AgentPolicy, token_info: TokenInfo, store_path: String, start_block: u64, log_range: u64, cache: Option<(String, crate::history_cache::Binding)>) -> R<Self> {
         let signer: PrivateKeySigner = cosigner_key.parse().map_err(|_| "GORGET_COSIGNER_PRIVATE_KEY: not a valid private key".to_string())?;
         let address = signer.address();
         let w_gorget = view(rpc, wallet, gorgetSignerCall {})?;
@@ -244,7 +257,10 @@ impl AgentCosigner {
                 .build()
                 .into(),
             log_range: log_range.max(1),
+            cache,
+            saved_block: None,
         };
+        a.resume_from_cache(rpc)?;
         a.sync(rpc)?;
         Ok(a)
     }
@@ -266,10 +282,54 @@ impl AgentCosigner {
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
+    /// Step 26: start from the saved history if it belongs to this setup and the chain still agrees; otherwise
+    /// read the full 24 h (as without a cache). Used nonces are not cached: after a restart a reservation used just
+    /// before stays counted until it expires (≤ 5 min), which errs on the side of counting more.
+    fn resume_from_cache(&mut self, rpc: &Rpc) -> R<()> {
+        let Some((file, binding)) = self.cache.clone() else { return Ok(()) };
+        let (latest, ts, _) = eth::block(rpc, json!("latest"))?;
+        let window = crate::history_cache::window_start(rpc, self.start_block, latest, ts)?;
+        match crate::history_cache::load::<CachedPayment>(&file, &binding, rpc, latest, window) {
+            Ok(c) => {
+                eprintln!("agent: resuming from saved history (read up to block {}, {} payments); reading only newer blocks", c.synced_block, c.entries.len());
+                self.executed = c.entries.into_iter().map(|p| (p.tx_hash, p.log_index, Executed { timestamp: p.timestamp, micro_usd: p.micro_usd })).collect();
+                self.next_block = Some(c.synced_block + 1);
+            }
+            Err(why) => {
+                eprintln!("agent: saved history not used ({why}); reading the full 24 h");
+                self.next_block = Some(window);
+            }
+        }
+        Ok(())
+    }
+
+    /// Save after a complete sync. A failure is only logged: the cache is a speed-up, never a source of truth.
+    fn save_cache(&mut self, latest: u64, ts: u64, latest_block: &Value) {
+        let Some((file, binding)) = &self.cache else { return };
+        if self.saved_block == Some(latest) {
+            return;
+        }
+        let r = eth::b256(&latest_block["hash"]).and_then(|hash| {
+            let entries: Vec<CachedPayment> = self.executed.iter()
+                .map(|(h, i, e)| CachedPayment { tx_hash: *h, log_index: *i, timestamp: e.timestamp, micro_usd: e.micro_usd }).collect();
+            crate::history_cache::save(file, &crate::history_cache::Cache { binding: binding.clone(), synced_block: latest, synced_block_hash: hash, synced_timestamp: ts, entries })
+        });
+        match r {
+            Ok(()) => self.saved_block = Some(latest),
+            Err(e) => eprintln!("agent: could not save history cache ({e}); continuing without it"),
+        }
+    }
+
     /// Read the wallet's executed payments (USDC Transfer from the wallet, not to the Safe) and used
     /// authorizations from the chain, and retire reservations that were used or expired.
     pub fn sync(&mut self, rpc: &Rpc) -> R<()> {
-        let (latest, ts, _) = eth::block(rpc, json!("latest"))?;
+        self.sync_bounded(rpc, u64::MAX)
+    }
+
+    /// Bounded version (Step 28), same contract as `Ledger::sync_bounded`: at most `max_chunks` log ranges; if
+    /// more is left, progress is kept and Err("catching up …") is returned (callers refuse = fail closed).
+    pub fn sync_bounded(&mut self, rpc: &Rpc, max_chunks: u64) -> R<()> {
+        let (latest, ts, latest_block) = eth::block(rpc, json!("latest"))?;
         self.latest_ts = ts;
         if self.next_block.is_none() {
             let cutoff = ts.saturating_sub(DAY);
@@ -283,7 +343,12 @@ impl AgentCosigner {
         }
         let wallet_topic = format!("{:#x}", B256::left_padding_from(self.wallet.as_slice()));
         let mut from = self.next_block.unwrap_or(latest + 1);
+        let mut chunks = 0u64;
         while from <= latest {
+            if chunks == max_chunks {
+                return Err(crate::ledger::catching_up(latest + 1 - from));
+            }
+            chunks += 1;
             let to = (from + self.log_range - 1).min(latest);
             let logs = rpc.call("eth_getLogs", json!([{
                 "address": format!("{:#x}", self.token), "fromBlock": tag(from), "toBlock": tag(to),
@@ -313,6 +378,7 @@ impl AgentCosigner {
         }
         let now = self.latest_ts;
         self.executed.retain(|(_, _, e)| e.timestamp + DAY > now);
+        self.save_cache(latest, ts, &latest_block);
         let before = self.reservations.len();
         let used = &self.used_nonces;
         // USDC accepts an authorization only while block.timestamp < validBefore.
@@ -414,7 +480,7 @@ impl AgentCosigner {
         let digest = transfer_digest(self.domain_separator, &m);
 
         // Fresh view of spending and reservations (fail closed if unavailable).
-        let history_ok = match self.sync(rpc) {
+        let history_ok = match self.sync_bounded(rpc, crate::ledger::CHUNKS_PER_TURN) {
             Ok(()) => true,
             Err(e) => { r.push(reason("AR7", format!("spending history unavailable: {e}"))); false }
         };
