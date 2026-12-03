@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   title: "Gorget: the transaction firewall for Safe treasuries and AI agents",
   description:
     "Gorget test-drives every Safe transaction before it runs, checks what it actually does against hard rules, and enforces the verdict on-chain. Spend controls for AI agents paying over x402.",
-  icons: { icon: "/icon.svg" },
+  icons: { icon: "/icon.png" },
 };
 
 export const viewport: Viewport = { themeColor: "#07070a" };
