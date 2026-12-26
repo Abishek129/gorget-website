@@ -2918,3 +2918,15 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
 - **Actions:** `tracker/src/config.ts` Ethereum `logRange` 2000 → 50 (with the new measurement in the comment); `tracker/scripts/live.ts` Ethereum windows per round 1 → 6 (about 1 hour of chain per round).
 - **Check:** tracker tests + `tsc`; a short real Ethereum scan from this PC (test data folder) without the error; commit + push to `railway-tracker`; Railway redeploys; the old deployment logs "SIGTERM received … all stopped" (Step 48 open item); the feed then shows Ethereum.
 - **Undo:** revert the two values.
+
+## Step 51: connect the website (Vercel) to the Railway tracker (approved 26 Dec 2026)
+- **Status:** IN PROGRESS.
+- **What:** the marketing site reads the tracker feed from Railway instead of ngrok, and the Telegram alerts page goes live.
+- **Actions:**
+  1. `.github/workflows/tracker.yml`: remove the 6-hourly schedule, keep `workflow_dispatch` (manual). Railway now scans continuously; otherwise, once on `main`, the job would commit every 6 h and redeploy the website each time.
+  2. Vercel (user), site project, Production + Preview: `TRACKER_FEED_URL=https://gorget-website-production.up.railway.app`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME=gorget_alertBot`, `TRACKER_FEED_TOKEN` unchanged (same as Railway's).
+  3. Check on the Vercel preview of `railway-tracker`: `/tracker` live, `/alerts` subscribe → "✓ Subscribed".
+  4. Merge `railway-tracker` into `main`, push; Vercel redeploys production. Same check on the real site.
+  5. The user closes the PC's `start-live.ps1` window (ngrok no longer needed).
+- **Open before announcing alerts:** the Railway redeploy test (data on the `/data` volume survives a restart).
+- **Undo:** Vercel `TRACKER_FEED_URL` back to the ngrok address; revert the merge on `main`.

@@ -1,13 +1,13 @@
-# Step 39: scheduled Safe-activity tracker (read-only; no keys that can move funds).
-# Every 6 hours (and on demand) it scans Base and Ethereum from the saved checkpoint, then commits only
+# Step 39: Safe-activity tracker (read-only; no keys that can move funds).
+# Step 51: manual only. The tracker now runs continuously on Railway (tracker/scripts/run-all.ts), so the 6-hourly schedule
+# was removed; otherwise it would commit to main every 6 h and redeploy the website each time.
+# On demand it scans Base and Ethereum from the saved checkpoint, then commits only
 # tracker/data/published/ (incidents.json, stats.json, modules.json) if something changed.
 # Fails closed: if a scan, the tests or the publish check fail, nothing is committed.
 # Needs the repository secret ALCHEMY_API_KEY (Ethereum archive reads). It is never printed.
 name: tracker
 
 on:
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
