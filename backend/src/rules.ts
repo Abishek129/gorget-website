@@ -136,13 +136,33 @@ function evaluateInner({ safe, guard, tx, realNonce, sim, policy, ledger }: Rule
   }
 
   // R10: token approvals granted by the Safe (A2).
+  const allowance = (token: Address, v: bigint) => `allowance of ${policy.tokens.has(token) ? fmtUsd(tokenToMicroUsd(v, policy.tokens.get(token)!)) : `${v} units`}`;
   for (const a of sim.approvals) {
-    const granting = a.kind === "approval" ? a.value > 0n : a.approved;
+    const granting = a.kind === "approvalForAll" ? a.approved : a.value > 0n;
     if (granting && !policy.allowedSpenders.has(a.spender)) {
-      const what = a.kind === "approval"
-        ? `allowance of ${policy.tokens.has(a.token) ? fmtUsd(tokenToMicroUsd(a.value, policy.tokens.get(a.token)!)) : `${a.value} units`}`
-        : "approval for all tokens";
+      const what = a.kind === "approvalForAll" ? "approval for all tokens"
+        : a.kind === "permit2" ? `${allowance(a.token, a.value)} via Permit2`
+        : a.standard === "erc721" ? `approval for NFT #${a.value}` : allowance(a.token, a.value);
       reasons.push({ rule: "R10", message: `Safe grants ${a.spender} an ${what} on ${a.token}; spender not allowed` });
+    }
+  }
+  // R14 (Step 40): no unlimited approval, even to an allowed spender. Unlimited = ERC-20 amount >= 2^255, Permit2
+  // amount >= 2^159 (covers type(uint160).max), or ApprovalForAll. With maxApprovalUsd, a larger priced allowance is
+  // blocked too, and an unpriced one can't be checked, so it is blocked (fail closed).
+  for (const a of sim.approvals) {
+    if (a.kind === "approvalForAll") {
+      if (a.approved) reasons.push({ rule: "R14", message: `Safe grants ${a.spender} approval for all tokens on ${a.token}` });
+      continue;
+    }
+    if (a.kind === "approval" && a.standard === "erc721") continue; // one NFT
+    const limit = a.kind === "permit2" ? 1n << 159n : 1n << 255n;
+    if (a.value >= limit) reasons.push({ rule: "R14", message: `Safe grants ${a.spender} an unlimited allowance on ${a.token}` });
+    else if (policy.maxApprovalMicroUsd !== null && a.value > 0n) {
+      const info = policy.tokens.get(a.token);
+      if (!info) reasons.push({ rule: "R14", message: `Safe grants ${a.spender} an allowance on ${a.token}, which has no price, so it can't be checked against the cap` });
+      else if (tokenToMicroUsd(a.value, info) > policy.maxApprovalMicroUsd) {
+        reasons.push({ rule: "R14", message: `Safe grants ${a.spender} an allowance of ${fmtUsd(tokenToMicroUsd(a.value, info))} on ${a.token}, above the cap ${fmtUsd(policy.maxApprovalMicroUsd)}` });
+      }
     }
   }
 

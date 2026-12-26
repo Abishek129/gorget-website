@@ -26,6 +26,9 @@ pub struct Config {
     pub eth_outflow_source: EthOutflowSource,
     /// Optional folder for the 24 h history cache (Step 26): restarts then read only new blocks. Unset = no cache.
     pub history_cache_dir: Option<String>,
+    /// Step 41: bearer token for POST /intent, POST /intent/csv and GET /intents. Unset = those endpoints are off.
+    pub intent_api_token: Option<String>,
+    pub intents_file: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +92,12 @@ impl Config {
             Some("safe-event") => EthOutflowSource::SafeEvent,
             Some(_) => { issues.push("ETH_OUTFLOW_SOURCE: must be trace or safe-event".into()); EthOutflowSource::Trace }
         };
+        let intent_api_token = get("INTENT_API_TOKEN");
+        if let Some(t) = &intent_api_token {
+            if t.len() < 24 || t.len() > 256 || !t.chars().all(|c| c.is_ascii_graphic()) {
+                issues.push("INTENT_API_TOKEN: 24–256 printable characters, no spaces".into());
+            }
+        }
         if !issues.is_empty() {
             return Err(format!("invalid configuration: {}", issues.join("; ")));
         }
@@ -108,6 +117,8 @@ impl Config {
             log_range_blocks,
             eth_outflow_source,
             history_cache_dir: get("HISTORY_CACHE_DIR"),
+            intent_api_token,
+            intents_file: get("INTENTS_FILE").unwrap_or_else(|| "data/intents.json".into()),
         })
     }
 }
@@ -139,5 +150,18 @@ mod tests {
         let e = Config::from_env(&env(&same)).err().unwrap();
         assert!(e.contains("different key"));
         assert!(!e.contains(&"ab".repeat(32)), "never prints the key");
+    }
+    #[test]
+    fn intent_token_is_optional_but_must_be_strong() {
+        let k = format!("0x{}", "ab".repeat(32));
+        let base = vec![("REAL_RPC_URL", "http://127.0.0.1:8545"), ("SAFE_ADDRESS", "0x399c61b017A871181d8B6C418c93a8bB361E3Db8"),
+            ("GUARD_ADDRESS", "0xd223d4Ab783B814d0e4cde4f1F9128cC576918a2"), ("APPROVER_PRIVATE_KEY", k.as_str()),
+            ("POLICY_FILE", "p.json"), ("LEDGER_START_BLOCK", "1")];
+        assert!(Config::from_env(&env(&base)).unwrap().intent_api_token.is_none());
+        let mut weak = base.clone(); weak.push(("INTENT_API_TOKEN", "short-pw"));
+        let e = Config::from_env(&env(&weak)).err().unwrap();
+        assert!(e.contains("INTENT_API_TOKEN") && !e.contains("short-pw"), "names the setting, never the value");
+        let mut good = base.clone(); good.push(("INTENT_API_TOKEN", "a-long-random-intent-token-123"));
+        assert!(Config::from_env(&env(&good)).unwrap().intent_api_token.is_some());
     }
 }

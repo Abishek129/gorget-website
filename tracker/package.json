@@ -1,0 +1,28 @@
+{
+  "name": "gorget-tracker",
+  "private": true,
+  "type": "module",
+  "description": "Read-only tracker of real Safe activity on EVM mainnets (Step 37). No keys, no transactions.",
+  "scripts": {
+    "scan": "tsx src/scan.ts",
+    "publish": "tsx scripts/publish.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "start": "node --import tsx scripts/run-all.ts",
+    "start:railway": "node --import tsx scripts/run-all.ts --public"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "viem": "2.57.18",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "ws": "8.23.0"
+  }
+}

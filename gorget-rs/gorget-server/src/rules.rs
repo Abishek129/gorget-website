@@ -79,7 +79,8 @@ pub fn check_rate(rule: &str, count: u64, max: u64) -> Vec<Reason> {
 
 struct Move { to: Address, value: U256 }
 struct Transfer { token: Address, from: Address, to: Address, value: U256, erc20: bool }
-enum Appr { Amount { token: Address, spender: Address, value: U256 }, All { token: Address, spender: Address, approved: bool } }
+/// `nft`: an ERC-721 approval of one token id (value = the id). `Permit2`: an allowance set in Permit2 (Step 40).
+enum Appr { Amount { token: Address, spender: Address, value: U256, nft: bool }, All { token: Address, spender: Address, approved: bool }, Permit2 { token: Address, spender: Address, value: U256 } }
 struct Change { address: Address, before: U256, after: U256, label: Option<String>, slot: String }
 pub struct SimView {
     executed: bool,
@@ -121,7 +122,14 @@ impl SimView {
                 token: a(t, "token")?, from: a(t, "from")?, to: a(t, "to")?, value: dec(t, "value")?, erc20: s(t, "standard")? == "erc20",
             })).collect::<Result<_, String>>()?,
             approvals: arr(v, "approvals")?.iter().map(|x| match s(x, "kind")? {
-                "approval" => Ok(Appr::Amount { token: a(x, "token")?, spender: a(x, "spender")?, value: dec(x, "value")? }),
+                "approval" => Ok(Appr::Amount { token: a(x, "token")?, spender: a(x, "spender")?, value: dec(x, "value")?,
+                    // Older reports have no `standard`: read as ERC-20, the stricter reading for R14.
+                    nft: match x.get("standard").and_then(|v| v.as_str()).unwrap_or("erc20") {
+                        "erc20" => false,
+                        "erc721" => true,
+                        o => return Err(format!("unknown approval standard {o}")),
+                    } }),
+                "permit2" => Ok(Appr::Permit2 { token: a(x, "token")?, spender: a(x, "spender")?, value: dec(x, "value")? }),
                 "approvalForAll" => Ok(Appr::All { token: a(x, "token")?, spender: a(x, "spender")?, approved: x.get("approved").and_then(|b| b.as_bool()).ok_or("bad approvalForAll")? }),
                 k => Err(format!("unknown approval kind {k}")),
             }).collect::<Result<_, String>>()?,
@@ -310,19 +318,44 @@ fn evaluate_inner(i: &RuleInput) -> Result<Decision, String> {
         }
     }
     // R10: token approvals granted by the Safe (A2).
+    let allowance = |token: &Address, value: &U256| match i.policy.tokens.get(token) {
+        Some(info) => format!("allowance of {}", fmt_usd(token_to_micro_usd(*value, info))),
+        None => format!("allowance of {value} units"),
+    };
     for ap in &sim.approvals {
         let (token, spender, granting, what) = match ap {
-            Appr::Amount { token, spender, value } => {
-                let what = match i.policy.tokens.get(token) {
-                    Some(info) => format!("allowance of {}", fmt_usd(token_to_micro_usd(*value, info))),
-                    None => format!("allowance of {value} units"),
-                };
-                (token, spender, !value.is_zero(), what)
-            }
+            Appr::Amount { token, spender, value, nft: false } => (token, spender, !value.is_zero(), allowance(token, value)),
+            Appr::Amount { token, spender, value, nft: true } => (token, spender, !value.is_zero(), format!("approval for NFT #{value}")),
             Appr::All { token, spender, approved } => (token, spender, *approved, "approval for all tokens".to_string()),
+            Appr::Permit2 { token, spender, value } => (token, spender, !value.is_zero(), format!("{} via Permit2", allowance(token, value))),
         };
         if granting && !i.policy.allowed_spenders.contains(spender) {
             r.push(reason("R10", format!("Safe grants {} an {what} on {}; spender not allowed", spender.to_checksum(None), token.to_checksum(None))));
+        }
+    }
+    // R14 (Step 40): no unlimited approval, even to an allowed spender. Unlimited = ERC-20 amount >= 2^255, Permit2
+    // amount >= 2^159 (covers type(uint160).max), or ApprovalForAll. With `maxApprovalUsd` in the policy, a larger
+    // priced allowance is blocked too, and an unpriced one can't be checked, so it is blocked (fail closed).
+    for ap in &sim.approvals {
+        let (token, spender, value, limit) = match ap {
+            Appr::Amount { token, spender, value, nft: false } => (token, spender, *value, U256::from(1) << 255usize),
+            Appr::Permit2 { token, spender, value } => (token, spender, *value, U256::from(1) << 159usize),
+            Appr::All { token, spender, approved: true } => {
+                r.push(reason("R14", format!("Safe grants {} approval for all tokens on {}", spender.to_checksum(None), token.to_checksum(None))));
+                continue;
+            }
+            _ => continue, // one NFT, or ApprovalForAll(false)
+        };
+        let (sp, tk) = (spender.to_checksum(None), token.to_checksum(None));
+        if value >= limit {
+            r.push(reason("R14", format!("Safe grants {sp} an unlimited allowance on {tk}")));
+        } else if let (Some(cap), false) = (i.policy.max_approval_micro_usd, value.is_zero()) {
+            match i.policy.tokens.get(token) {
+                Some(info) if token_to_micro_usd(value, info) > cap =>
+                    r.push(reason("R14", format!("Safe grants {sp} an allowance of {} on {tk}, above the cap {}", fmt_usd(token_to_micro_usd(value, info)), fmt_usd(cap)))),
+                Some(_) => {}
+                None => r.push(reason("R14", format!("Safe grants {sp} an allowance on {tk}, which has no price, so it can't be checked against the cap"))),
+            }
         }
     }
     Ok(Decision { allow: r.is_empty(), reasons: r, outflow_micro_usd: Some(outflow), config_changes: flags })
@@ -469,12 +502,46 @@ mod tests {
         assert_eq!(rules(&tx(), &appr(&usdc(1_000_000))), ["R10"]);
         assert!(rules(&tx(), &appr("0")).is_empty(), "revoking is fine");
         let all = |b: bool| sim(json!({ "approvals": [{ "kind": "approvalForAll", "token": cs(USDC), "owner": cs(SAFE), "spender": cs(ATTACKER), "approved": b }] }));
-        assert_eq!(rules(&tx(), &all(true)), ["R10"]);
+        assert_eq!(rules(&tx(), &all(true)), ["R10", "R14"]); // all NFTs = unlimited (Step 40)
         assert!(rules(&tx(), &all(false)).is_empty());
         let mut v: Value = serde_json::from_str(POLICY).unwrap();
         v["allowedSpenders"] = json!([cs(ATTACKER)]);
         let p = parse_policy(&v.to_string()).unwrap();
         assert!(sorted(run(&tx(), &appr("1"), Some(7), ledger(0, 0), &p)).is_empty());
+    }
+    #[test]
+    fn r14_unlimited_approvals() {
+        let mut v: Value = serde_json::from_str(POLICY).unwrap();
+        v["allowedSpenders"] = json!([cs(ATTACKER)]);
+        let p = parse_policy(&v.to_string()).unwrap();
+        let go = |a: Value| sorted(run(&tx(), &sim(json!({ "approvals": [a] })), Some(7), ledger(0, 0), &p));
+        let erc20 = |value: String| json!({ "kind": "approval", "standard": "erc20", "token": cs(USDC), "owner": cs(SAFE), "spender": cs(ATTACKER), "value": value });
+        assert_eq!(go(erc20(U256::MAX.to_string())), ["R14"], "max uint256 to an allowed spender");
+        assert_eq!(go(erc20((U256::from(1) << 255usize).to_string())), ["R14"], "near max");
+        assert!(go(erc20(usdc(1_000_000))).is_empty(), "a large but limited allowance to an allowed spender, no cap set");
+        let mut old = erc20(U256::MAX.to_string()); old.as_object_mut().unwrap().remove("standard");
+        assert_eq!(go(old), ["R14"], "report without `standard` reads as ERC-20");
+        let nft = json!({ "kind": "approval", "standard": "erc721", "token": cs(USDC), "owner": cs(SAFE), "spender": cs(ATTACKER), "value": U256::MAX.to_string() });
+        assert!(go(nft).is_empty(), "one NFT id, however large, is not unlimited");
+        let all = |b: bool| json!({ "kind": "approvalForAll", "token": cs(USDC), "owner": cs(SAFE), "spender": cs(ATTACKER), "approved": b });
+        assert_eq!(go(all(true)), ["R14"]);
+        assert!(go(all(false)).is_empty());
+        let p2 = |value: U256| json!({ "kind": "permit2", "token": cs(USDC), "owner": cs(SAFE), "spender": cs(ATTACKER), "value": value.to_string() });
+        assert_eq!(go(p2((U256::from(1) << 160usize) - U256::from(1))), ["R14"], "Permit2 max uint160");
+        assert!(go(p2(U256::from(5_000_000))).is_empty());
+        // Permit2 to a spender that is not allowed: R10 (and R14 if unlimited)
+        assert_eq!(rules(&tx(), &sim(json!({ "approvals": [p2(U256::from(5_000_000))] }))), ["R10"]);
+        assert_eq!(rules(&tx(), &sim(json!({ "approvals": [p2((U256::from(1) << 160usize) - U256::from(1))] }))), ["R10", "R14"]);
+        assert!(rules(&tx(), &sim(json!({ "approvals": [{ "kind": "approval", "standard": "erc1155", "token": cs(USDC), "owner": cs(SAFE), "spender": cs(ATTACKER), "value": "1" }] }))).contains(&"R1".to_string()), "unknown standard → malformed → block");
+        // maxApprovalUsd
+        v["maxApprovalUsd"] = json!(10_000);
+        let p = parse_policy(&v.to_string()).unwrap();
+        let go = |a: Value| sorted(run(&tx(), &sim(json!({ "approvals": [a] })), Some(7), ledger(0, 0), &p));
+        assert!(go(erc20(usdc(10_000))).is_empty(), "at the cap");
+        assert_eq!(go(erc20(usdc(10_001))), ["R14"]);
+        let unpriced = json!({ "kind": "approval", "standard": "erc20", "token": cs(WETH), "owner": cs(SAFE), "spender": cs(ATTACKER), "value": "1" });
+        assert_eq!(go(unpriced), ["R14"], "unpriced token with a cap: can't check → block");
+        assert!(go(erc20("0".into())).is_empty(), "revoking is fine");
     }
     #[test]
     fn r11_guard() {

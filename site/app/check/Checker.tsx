@@ -132,6 +132,13 @@ function ReportView({ r }: { r: Report }) {
         </div>
       )}
 
+      {r.isSafe && (r.chain.id === 8453 || r.chain.id === 1) && (
+        <div className="panel flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+          <p className="max-w-xl text-sm text-muted">Want to know when a risky transaction happens on this Safe? <span className="text-bone">Get a Telegram message from Gorget's live tracker.</span></p>
+          <a href={`/alerts?chain=${r.chain.id === 1 ? "ethereum" : "base"}&address=${r.address}`} className="rounded-full border border-gold/40 px-5 py-2.5 text-sm text-gold-soft hover:border-gold hover:text-gold">Get alerts</a>
+        </div>
+      )}
+
       {r.isSafe && !r.findings.some((x) => x.level === "critical") && !r.facts.guard && (
         <div className="panel flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
           <p className="max-w-xl text-sm text-muted">This Safe has no guard: whatever enough owners sign will execute, including a disguised transaction. <span className="text-bone">That's the gap Gorget closes.</span></p>

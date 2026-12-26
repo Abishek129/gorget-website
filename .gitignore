@@ -22,12 +22,17 @@ deployments/local.json
 *.sqlite
 *.log
 data/
+# Step 39: the tracker publishes only tracker/data/published/ (incidents.json, stats.json, modules.json).
+!tracker/data/
+tracker/data/*
+!tracker/data/published/
 gorget-rs/target/
 acceptance/data-agent/
 acceptance/data-x402/
 deployments/rehearsal.json
 acceptance/data-sepolia/
 acceptance/data-runner/
+acceptance/data-intent/
 web/node_modules/
 web/next-env.d.ts
 web/*.tsbuildinfo

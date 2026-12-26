@@ -2,7 +2,13 @@
 //! Any error is returned (never ignored) so callers can fail closed.
 
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
+
+/// Most calls one JSON-RPC batch may carry. The public Base Sepolia RPC allows 25 calls per second and counts every
+/// call inside a batch (measured 4 Dec 2026: "-32007 25/second request limit reached"), so larger sets are split.
+pub const MAX_BATCH: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct RpcError(pub String);
@@ -16,6 +22,8 @@ impl std::error::Error for RpcError {}
 pub struct Rpc {
     url: String,
     agent: ureq::Agent,
+    /// HTTP round trips and individual JSON-RPC calls made (timing reports, Step 32).
+    stats: Arc<(AtomicU64, AtomicU64)>,
 }
 
 impl Rpc {
@@ -24,7 +32,21 @@ impl Rpc {
             .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
             .build();
-        Rpc { url: url.to_string(), agent: config.into() }
+        Rpc { url: url.to_string(), agent: config.into(), stats: Arc::new((AtomicU64::new(0), AtomicU64::new(0))) }
+    }
+
+    /// (HTTP round trips, JSON-RPC calls) made so far.
+    pub fn stats(&self) -> (u64, u64) {
+        (self.stats.0.load(Ordering::Relaxed), self.stats.1.load(Ordering::Relaxed))
+    }
+
+    /// Many calls, in batches of at most MAX_BATCH (one round trip each). Results in request order. Same rules as `batch`.
+    pub fn batch_chunked(&self, calls: &[(&str, Value)], allow_null: bool) -> Result<Vec<Value>, RpcError> {
+        let mut out = Vec::with_capacity(calls.len());
+        for chunk in calls.chunks(MAX_BATCH) {
+            out.extend(self.batch_inner(chunk, allow_null)?);
+        }
+        Ok(out)
     }
 
     /// One call.
@@ -70,6 +92,8 @@ impl Rpc {
             .enumerate()
             .map(|(i, (m, p))| json!({"jsonrpc": "2.0", "id": i, "method": m, "params": p}))
             .collect();
+        self.stats.0.fetch_add(1, Ordering::Relaxed);
+        self.stats.1.fetch_add(calls.len() as u64, Ordering::Relaxed);
         let mut resp = self
             .agent
             .post(&self.url)
@@ -122,8 +146,8 @@ use Failure::{Fatal, Throttled};
 fn is_throttle(err: &Value) -> bool {
     let code = err["code"].as_i64().unwrap_or(0);
     let msg = err["message"].as_str().unwrap_or("").to_ascii_lowercase();
-    matches!(code, -32005 | -32016 | -32029 | 429)
-        || msg.contains("rate limit") || msg.contains("too many requests") || msg.contains("exceeded") && msg.contains("limit")
+    matches!(code, -32005 | -32007 | -32016 | -32029 | 429)
+        || msg.contains("rate limit") || msg.contains("request limit") || msg.contains("too many requests") || msg.contains("exceeded") && msg.contains("limit")
 }
 
 #[cfg(test)]
@@ -134,6 +158,7 @@ mod tests {
         assert!(is_throttle(&json!({"code": -32005, "message": "limit exceeded"})));
         assert!(is_throttle(&json!({"code": -32000, "message": "Too Many Requests"})));
         assert!(is_throttle(&json!({"code": 429, "message": "x"})));
+        assert!(is_throttle(&json!({"code": -32007, "message": "25/second request limit reached"})), "public Base Sepolia RPC (Step 32)");
         assert!(!is_throttle(&json!({"code": -32000, "message": "execution reverted"})));
         assert!(!is_throttle(&json!({"code": -32602, "message": "eth_getLogs is limited to a 200 range"})), "a range error is not throttling");
     }

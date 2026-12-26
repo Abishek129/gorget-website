@@ -24,6 +24,8 @@ export const PolicyFile = z.object({
   allowedDelegatecallTargets: z.array(address),
   allowedSpenders: z.array(address).default([]),
   approvalTtlSeconds: z.number().int().min(10).max(3600),
+  // Step 40, R14: optional cap (whole dollars) on any priced allowance the Safe grants.
+  maxApprovalUsd: dollars.optional(),
   // AI-agent section (spec A16): implemented only in the Rust backend (gorget-rs). This TS reference
   // covers the treasury path and ignores it.
   agent: z.unknown().optional(),
@@ -43,6 +45,7 @@ export type Policy = {
   allowedDelegatecallTargets: Set<Address>;
   allowedSpenders: Set<Address>;
   approvalTtlSeconds: number;
+  maxApprovalMicroUsd: bigint | null;
 };
 
 export function parsePolicy(raw: unknown): Policy {
@@ -62,6 +65,7 @@ export function parsePolicy(raw: unknown): Policy {
     allowedDelegatecallTargets: new Set(p.allowedDelegatecallTargets),
     allowedSpenders: new Set(p.allowedSpenders),
     approvalTtlSeconds: p.approvalTtlSeconds,
+    maxApprovalMicroUsd: p.maxApprovalUsd === undefined ? null : BigInt(p.maxApprovalUsd) * MICRO,
   };
 }
 

@@ -81,8 +81,12 @@ export default function Page() {
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-3xl font-bold tracking-tight">Gorget</h1>
+          <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-white">Technical demo: all scenarios</span>
           <span className="rounded-full bg-blue-600 px-3 py-1 text-xs font-semibold text-white">Base Sepolia testnet · test money only</span>
         </div>
+        <p className="text-sm text-slate-700">
+          New here? Start with a guided walkthrough: <a href="/treasury" className="font-semibold text-blue-700 underline">Safe treasury</a> · <a href="/agents" className="font-semibold text-blue-700 underline">AI agents</a>
+        </p>
         <p className="max-w-3xl text-slate-700">
           A pre-execution transaction firewall and spend guard for Safe treasuries and AI agents. Pick a scenario below: Gorget
           test-drives the transaction, checks it against hard rules and enforces the result <b>on-chain</b>. No wallet needed.

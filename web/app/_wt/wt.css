@@ -1,4 +1,4 @@
-/* Black-and-gold look for the /agents investor walkthrough only. Everything is scoped under .wt so the main demo
+/* Black-and-gold look for the investor walkthroughs (/agents, /treasury) only. Everything is scoped under .wt so the main demo
    page keeps its own light style. Copied from the marketing site (site/app/globals.css). */
 .wt { background: var(--color-ink); color: var(--color-bone); font-family: var(--font-brand); color-scheme: dark; }
 .wt ::selection { background: rgb(212 175 55 / 0.35); color: #fff; }

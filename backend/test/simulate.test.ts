@@ -60,6 +60,8 @@ describe("simulator", () => {
     assert.equal(TOPIC.ApprovalForAll, keccak256(toHex("ApprovalForAll(address,address,bool)")));
     assert.equal(TOPIC.ExecutionSuccess, keccak256(toHex("ExecutionSuccess(bytes32,uint256)")));
     assert.equal(TOPIC.ExecutionFailure, keccak256(toHex("ExecutionFailure(bytes32,uint256)")));
+    assert.equal(TOPIC.Permit2Approval, keccak256(toHex("Approval(address,address,address,uint160,uint48)")));
+    assert.equal(TOPIC.Permit2Permit, keccak256(toHex("Permit(address,address,address,uint160,uint48,uint48)")));
   });
 
   test("normal 8,000 mUSDC payment: one Transfer, only the Safe nonce changes", async () => {

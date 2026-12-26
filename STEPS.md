@@ -1717,7 +1717,7 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
 - **Undo:** `git checkout --` the changed files.
 
 ## Step 29: the demo on an Oracle Cloud free server, for meetings (planned 3 Dec 2026)
-- **Status:** PLANNED. Decisions made; waiting for the Oracle account and VM.
+- **Status:** CANCELLED (3 Dec 2026). Oracle's sign-up failed ("an error occurred while creating your account", an automatic check). Alternatives compared: Google Cloud e2-micro, Hetzner, Railway, Render, Hostinger, laptop + tunnel. The user chose the **laptop + Tailscale Funnel** (Step 30). The commit/push part was done (`e193de6`).
 - **Decisions (3 Dec 2026):**
   - Address: a **free DuckDNS name** with an https certificate (Caddy).
   - **Free only**, no Pay As You Go. Reclaim risk accepted; the setup script makes a rebuild about 1 hour.
@@ -1755,3 +1755,1142 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
   - no key in any public response
   - the next day: health still ok and the history keeper up to date
 - **Undo:** stop and delete the VM in Oracle's console. Nothing on-chain changes; the laptop demo keeps working.
+
+## Step 30: a public https link to the demo on the laptop, via Microsoft Dev Tunnels (planned 3 Dec 2026)
+- **Status:** IN PROGRESS (approved: "yes, go ahead"). All parts are done and checked from this laptop; waiting for the user's phone test on mobile data.
+- **Progress (3 Dec 2026):**
+  1. Installed `devtunnel` 1.0.2115 with winget (Microsoft's build, hash verified). Signed in with the user's Microsoft account (device code); the account is never printed.
+  2. Tunnel `gorget-demo.inc1` (India relay): anonymous connect, 30-day expiry, port 3000 (http), 20 MB/s rate limit. **Public link: `https://p2nvgzv8-3000.inc1.devtunnels.ms/`**. It stayed the same after the host was restarted.
+  3. Anonymous access works with no login (page title returned). The "inspect" URL redirects to a Microsoft sign-in, so it is owner-only.
+  4. The website now listens on 127.0.0.1 only (`start-web.sh`, `WEB_HOST` to override).
+  5. **Visitor IP (measured with a temporary header-echo server):** the tunnel sets `X-Forwarded-For` and `X-Real-IP` to the visitor's real IP and **drops a faked `X-Forwarded-For`**. End to end (tunnel → website → runner): a run, then a second one with a fake `X-Forwarded-For` → 429. No runner change was needed. The temporary port 3999 and the echo server were removed.
+  6. Through the tunnel only the website answers (ports 3999, 8810, 8811, 8812 and 8545 → 404).
+  7. `scripts/start-meeting.sh`: reuses or starts the runner and website, detects an expired sign-in, renews the 30-day expiry, hosts the tunnel, checks `/api/ready` through the public link, and prints the links. Tested: "Ready: private chain copy and public Base Sepolia both OK."
+  8. Key scan of 6 public responses (`/`, `/agents`, `/api/state`, `/api/ready`, `/api/scenarios`, `/api/activity`) through the tunnel: 0 of the 8 `.env` keys.
+- **History:**
+  - First planned with Tailscale Funnel. Stopped before any change: this laptop's Tailscale is signed in to an organisation network (`neuract.hyd`, with other people's devices), and Funnel would have changed that network's settings.
+  - Alternatives compared: Cloudflare quick/named tunnel, personal Tailscale account, ngrok, Dev Tunnels, Pinggy, localhost.run.
+  - The user chose **Microsoft Dev Tunnels** ("fine for now").
+- **What:** a fixed public address like `https://gorget-demo-3000.<region>.devtunnels.ms/` that shows the demo website (treasury page and `/agents`) running on this laptop. It works only while the laptop is on and the tunnel and demo are running. No public IP is needed: the laptop connects **out** to Microsoft's relay.
+- **Facts checked (Microsoft Learn: dev-tunnels overview, get-started, cli-commands, security; 3 Dec 2026):**
+  - Install: `winget install Microsoft.devtunnel`. Login: `devtunnel user login` (`-g` GitHub, `-d` device code). The login is "valid for several days", so it may need repeating before a meeting.
+  - A persistent tunnel keeps its URL: `devtunnel create <id> -a` (anonymous visitors), `devtunnel port create <id> -p 3000 --protocol http`, `devtunnel host <id>`. Expiration is 1 h to 30 days (`--expiration 30d`; extend with `devtunnel update`).
+  - **Warning page:** "When connecting to a web-forwarding url for the first time, users are presented with an interstitial anti-phishing page." Visitors click "Continue" once; it is remembered. The website's own `/api` calls aren't affected (POST, or no `text/html` in Accept).
+  - "Dev tunnels is for adhoc testing and development, not for production workloads." It's a preview with no SLA. Usage limits: Microsoft's limits page returned 404, so none are known.
+  - The headers passed to the website (visitor IP) aren't documented, so they must be tested.
+- **Actions:**
+  1. Install the CLI with winget (I run it; it may ask for permission).
+  2. Login: I run `devtunnel user login -d`, which prints a short code; the user enters it at the Microsoft/GitHub page shown.
+  3. Create the persistent tunnel `gorget-demo` (anonymous, 30 days) with port 3000 (http).
+  4. The website is bound to **127.0.0.1 only** (`next start -H 127.0.0.1`), so it isn't open to the local Wi-Fi network.
+  5. **Visitor-IP check:** test through the public URL with and without a fake `X-Forwarded-For`, and set the runner's rule so a faked header can't bypass the per-visitor limit. In every case, the global caps (60/h, 300/day on the real chain) hold.
+  6. `scripts/start-meeting.sh`: starts the demo and the website (127.0.0.1) and the tunnel host, checks readiness and login, renews the 30-day expiry, and prints the public link.
+- **Files:** `scripts/start-meeting.sh` (new), `scripts/start-web.sh` (host option), maybe `acceptance/runner/server.ts` (+ test), STEPS.md.
+- **Checks:**
+  - from a phone on mobile data: the warning page, then the demo loads; one public treasury card and one walkthrough story run
+  - a fake `X-Forwarded-For` doesn't bypass the per-visitor limit
+  - only the website is reachable
+  - no keys in responses
+  - stop and restart `start-meeting.sh` → the same URL comes back
+- **Undo:** stop the host (Ctrl+C or kill), `devtunnel delete gorget-demo`, `devtunnel user logout`, `winget uninstall Microsoft.devtunnel`.
+
+## Step 31: treasury investor walkthrough (planned 4 Dec 2026)
+- **Status:** IN PROGRESS (approved: "yes, go ahead"). Built and checked; waiting for the user's look at `/treasury`.
+- **Progress (4 Dec 2026):**
+  1. Runner: 5 walkthrough cards, `wt-normal-payment`, `wt-bybit-unguarded` (new), `wt-bybit-gorget`, `wt-hidden-approval` and `wt-gorget-down`, with proof lines read from the chain (designer received, attacker took, Safe left with, Safe balance unchanged, attacker can spend). Per-card fallback timeout (`fallbackAfterMs`, 60 s for the public treasury cards). `ownersOnly` takes an operation; `gorgetDown` is shared.
+  2. **"Without Gorget" is real:** on the private copy, the guard is removed through the timelocked exit, the owners' signed Bybit-style DELEGATECALL executes, slot 0 = `DrainImpl`, and the attacker's `sweepERC20` + `sweepETH` take **1,000,000 USDC + 10 ETH** (the Safe is left with 0).
+  3. Web: shared walkthrough parts in `web/app/_wt/` (`Frame.tsx` fonts + style, `kit.tsx` navigation/runs/panels, `Logo.tsx`, `wt.css`; moved from `agents/`). `/agents` was rebuilt on them; all 6 stories gave the same verdicts. New `/treasury`: intro (Bybit problem, demo Safe, rules in plain sentences, readiness), normal payment, Bybit side by side, hidden permission, Gorget offline, and a summary with times measured live plus an honest latency note. On screen, long addresses in reasons are shortened. The main page is now labelled "Technical demo: all scenarios", with links to both walkthroughs.
+  4. Screenshot review (1920×1080, headless Chrome driving the page with Enter/→) found and fixed: a "forced anyway" line shown on an allowed payment; the intro showing "–" while the Safe loads (now "Reading the Safe from the chain…", and the state is fetched in parallel with readiness); long raw addresses.
+  5. `scripts/agent-walkthrough-check.ts` → `scripts/walkthrough-check.ts [agents|treasury] [rounds]`. `start-meeting.sh` prints `/treasury` first.
+  6. **Rehearsal on real Base Sepolia, 5 rounds: 25/25 passed, 0 fallbacks.** Median / max: normal payment 13.3 / 15.3 s; Bybit without Gorget 0.3 / 0.3 s; Bybit with Gorget 11.3 / 12.7 s; hidden permission 12.0 / 12.7 s; Gorget offline 0.6 / 0.6 s. Gorget's decision part was 7–8 s on the public chain (simulation reads over the free public RPC).
+  7. Tests: runner **19/19** (new: the drain is real; every treasury walkthrough card verdict and proof line; 8 walkthrough cards in their own group). Key scan of the web build (226 files): 0. `/treasury` is live through the public tunnel.
+- **Why:** the user asked how an investor would see the current treasury page. Answer: it is a test checklist (13 equal cards, jargon such as R7, DELEGATECALL, slot 0, "local fork"), with no problem statement, no "without Gorget" contrast and no picture of the customer. Plan: a guided walkthrough like `/agents`, keeping the current page as the technical "all scenarios" page.
+- **What:** a new page `/treasury`, black and gold, Next → Next, one story per screen, presentable full screen.
+  0. **The problem:** Bybit, 21 Feb 2025, about $1.5 billion. Every signature was genuine; the signers' screen lied (spec §1). What Gorget does, in 3 lines. The demo Safe (2-of-3, balance) and its rules **in plain sentences**. A readiness badge (`/api/ready`).
+  1. **Normal payment:** 100 USDC to the designer → ALLOWED and executed on Base Sepolia (explorer link), "Designer received 100 USDC" (balance read before and after).
+  2. **The Bybit attack, side by side:**
+     - **Without Gorget** (new scenario `wt-bybit-unguarded`, private copy): the owners remove the guard (timelocked exit, 10 min skipped on the private clock), sign the disguised "transfer" (DELEGATECALL into `AttackerSlotWriter`), slot 0 now points to `DrainImpl`, and the attacker calls `sweepERC20` → **the Safe's 1,000,000 test USDC go to the attacker** (balances read before and after).
+     - **With Gorget** (Base Sepolia, falls back to the private copy): the same signed transaction → BLOCKED (simulation shows "slot 0 would change"); forced on-chain anyway → refused by the guard; the Safe's balance is unchanged.
+  3. **Hidden spending permission:** a payroll batch that also lets the attacker spend 1,000,000 → BLOCKED, "attacker can spend: 0".
+  4. **Gorget goes down** (private copy): owners sign a perfectly valid payment → refused on-chain (fails safe).
+  5. **Summary:** 1 allowed, 3 stopped, the drain that Gorget prevents, and the **decision times measured in this session**, with one honest line: on the public chain the simulator reads over a free public RPC (~7 s); on the private copy it's faster; the production target is < 200 ms with a dedicated node.
+- **How:**
+  - Runner: walkthrough copies of the cards with `group: "walkthrough"` (`wt-normal-payment`, `wt-bybit-gorget`, `wt-hidden-approval`, `wt-gorget-down`, plus the new `wt-bybit-unguarded`). The public ones get `fallback: true`, and the fallback timeout is set **per card** after measuring them (treasury runs on the public chain take longer than agent runs). The main page's cards don't change.
+  - Proof lines like the agent ones: who received what, read from the chain before and after.
+  - Web: move the walkthrough building blocks (theme, intro/story/summary screens, keys ← → Enter, full screen, retry on 429) from `web/app/agents/` into a shared folder, used by both `/agents` and `/treasury`, so both look and behave the same.
+  - The main page gets a header "Technical demo: all scenarios" with links to both walkthroughs. `start-meeting.sh` prints the `/treasury` link first.
+  - The rehearsal script takes `treasury` or `agents` and runs 5 rounds.
+- **Files:** `acceptance/runner/scenarios.ts`, `acceptance/runner/server.ts` (per-card timeout), `acceptance/runner.test.ts`, `web/app/treasury/` (new), shared walkthrough components (moved from `web/app/agents/`), `web/app/page.tsx` (header + links), `scripts/agent-walkthrough-check.ts` (→ either walkthrough), `scripts/start-meeting.sh`, STEPS.md.
+- **Checks:**
+  - runner tests: `wt-bybit-unguarded` really drains (attacker +1,000,000, Safe 0); every walkthrough card gives the expected verdict; fallback works
+  - all existing tests stay green
+  - rehearsal: 5 rounds on real Sepolia, all pass; the median and maximum per screen are recorded here
+  - screenshots of every screen at 1920×1080 for a look before the user sees it
+  - `/agents` still works after the shared-components move
+  - key scan of the build: 0
+- **Undo:** delete `web/app/treasury/` and the `wt-*` treasury cards; `git checkout --` the moved files.
+
+## Step 32: faster decisions on the public chain + an honest live speed measurement (planned 4 Dec 2026)
+- **Status:** DONE (4 Dec 2026; approved: "yes, go ahead"). Separate finding: owner 1 is out of test ETH (see the end).
+- **Results:**
+  - **Found:** the public RPC allows **25 calls per second** and counts each call inside a batch. When over the limit it answers `-32007 "25/second request limit reached"`, which Gorget did **not** recognise as throttling, so it treated it as a hard error and blocked (fail closed, but wrong). Fixed: `-32007` / "request limit" now retry with back-off (+ unit test). Batches are split into at most 20 calls (`MAX_BATCH`).
+  - **Changes:**
+    - `rpc.rs`: round-trip and call counters; chunked batches.
+    - `db.rs`: `prefetch` (one batched read at the snapshot block). Contract code is reused across snapshots, since deployed code can't change under EIP-6780; only non-empty code is reused.
+    - `simulate.rs`:
+      - a bounded warm list (32 accounts, 128 slots) from the previous snapshot is prefetched with the Safe's settings slots
+      - the transaction-specific slots (the guard's `approvals[h]`, slot 0; each owner's `approvedHashes[owner][h]`, Safe slot 8) are fetched in one batch
+      - freshness takes 1 round trip (latest block + real nonce)
+      - `roundTrips` is added to `timingsMs`
+    - `check.rs`: the real-chain nonce + spending-history sync run on a second thread during the simulation (both still required, or block).
+  - **Public chain, 20 blocked decisions spaced 6 s apart** (`scripts/decision-speed.ts`):
+
+    | | Before | After |
+    |---|---|---|
+    | Median | 7.94 s | **1.74 s** |
+    | P95 | 11.63 s | **4.12 s** |
+    | Max | 11.75 s | 5.76 s |
+    | Round trips per decision | ~22 | **5** (17 on the very first, while the warm list fills) |
+
+    The spikes are the RPC's 25/s limit (retried).
+  - **Live speed measurement:** `POST /api/speed` (runner; private copy, reset first, 20 decisions, rate-limited like a run) and a "Measure the decision speed" panel on the `/treasury` summary. Measured from the page: **median 1 ms, P95 2 ms, slowest 8 ms** (chain data next to Gorget, snapshot loaded).
+  - **Tests:**
+    - Rust: gorget-server 31/31; gorget-sim 8/8, including the new fail-closed test (unreachable chain → prefetch Err → simulation ok:false → R1 block) and the `-32007` throttle test.
+    - **Rust↔TS parity 14/14 identical.**
+    - runner **20/20** (new: speed endpoint); acceptance **36/36**.
+  - **Treasury rehearsal on real Sepolia, 5 rounds: 25/25 passed.** Public screens now take ~7–8 s in total (before: 11–15 s). The rest is the on-chain execution / forced transaction.
+  - **Finding (not fixed here):** in rounds 4–5 the public screens **fell back to the private copy** because owner 1, who submits Safe transactions and pays gas, has **0.0000229 test ETH**: "total cost … exceeds the balance". The fallback worked (all passed). The runner's low-funds warning threshold (0.00002 ETH) is too low to catch this. Other balances: approver 0.000167, facilitator 0.000191; owners 2 and 3 have 0 (they only sign).
+- **Why:** on the public chain, "Gorget decided in" is 7–8 s. Gorget's own timing log (`simulateSteps`) shows the rules take 0 ms; the time is about 22 network round trips of ~0.33 s each to the free public RPC, made one after another: freshness ~0.9 s, setup ~1.4 s, baseline ~3.5 s, execute ~0.7–1.7 s, plus the Safe-nonce read and the spending-history sync before the simulation. With the chain on the same machine (local stand-in), the same code decides in a **median of 14 ms** (16 checks). The target (spec §1, A12) is < 200 ms per decision in production; Blockaid publishes < 300 ms at P99 (its own claim).
+- **Corrected:** the earlier idea of "checking for confirmations more often" is dropped. The code already polls every 20 ms (runner) and 50 ms (approver).
+- **What (code only, no new accounts, no cost):**
+  1. **Measure first.** Add the number of RPC round trips to Gorget's timing report (the simulator already counts them). Record median / P95 over 20 decisions, separately on the public chain and on the private copy.
+  2. **Prefetch in one request.** When the simulator takes a fresh snapshot, it fetches in one JSON-RPC batch everything recent simulations needed (accounts with balance, nonce and code, and storage slots: a bounded "warm list"), plus the Safe's settings slots and the last-known owner and module list entries. All values come from the same snapshot block, so they are exactly what the lazy one-by-one reads would return. Anything not prefetched is still read on demand as today, and the linked-list walks still verify every entry. **The decision logic doesn't change**; only how the same data arrives.
+  3. **Overlap the independent reads in `/check`:** the real-chain Safe nonce, the spending-history sync and the simulator's freshness check, run together instead of one after another. All three must still succeed, or the transaction is blocked (fail closed).
+  4. **Live speed measurement for the walkthroughs:** a runner endpoint that asks Gorget on the private copy for 20 decisions (only `/check`, nothing executed) and returns median / P95. It is rate-limited like a run. The `/treasury` summary gets a "Measure Gorget's decision speed" button that shows the live result next to the public-chain times. No number is stored or hard-coded.
+- **Expected (to be measured, not promised):** public-chain decisions from ~7–8 s to roughly 1.5–3 s (a few round trips instead of ~22). **Still not < 200 ms over the free public RPC**, because one round trip alone is ~330 ms; that needs a close node (production).
+- **Files:** `gorget-rs/gorget-sim/src/{db.rs, simulate.rs}`, `gorget-rs/gorget-server/src/check.rs`, `acceptance/runner/server.ts` (+ test), `web/app/treasury/page.tsx`, STEPS.md.
+- **Checks:**
+  - Rust tests; the **Rust↔TS simulator parity test** (13 cases) stays identical field for field
+  - acceptance 36/36; runner tests (+ a test for the speed endpoint)
+  - median / P95 before and after on the public chain (20 decisions each); treasury rehearsal 5 rounds
+  - a fail-closed test: if the prefetch batch fails, the decision is "block"
+- **Undo:** `git checkout --` the files (the prefetch is an optimisation; removing it restores today's behaviour).
+
+## Step 33: keep the warm list small + warn about low test ETH earlier (4 Dec 2026)
+- **Status:** IN PROGRESS (approved: "yes, go ahead")
+- **Why:**
+  - After Step 32, a mixed walkthrough sequence (payment, Bybit, payroll batch) slipped back to ~6 s per decision (8–17 round trips). The warm list carried forward everything a snapshot *loaded*, including prefetched-but-unused entries, so it grew to its cap (32 accounts / 128 slots ≈ 190 calls) and its prefetch hit the RPC's 25-calls-per-second limit.
+  - Separately, owner 1 ran out of test ETH without the runner warning: the threshold (0.00002 ETH) is below what one transaction needs at the maximum fee.
+- **What:**
+  1. `db.rs` records which accounts and slots were actually **used** (asked for by the EVM or the simulator), separately from what was prefetched. `simulate.rs` builds the warm list from the keys used by the **last 6 simulations** only.
+  2. Two low-funds levels in the runner:
+     - **warn** below 0.0005 test ETH: banner, plus "top up soon" in the readiness check; runs continue
+     - **stop** below 0.0001: real-chain runs don't start, and the walkthrough falls back to the private copy
+     Measured cost: one full treasury walkthrough round ≈ 0.000011 test ETH for owner 1.
+  3. `scripts/decision-speed.ts` adds the third transaction type (payroll batch with a hidden permission), so the benchmark matches the walkthrough mix.
+- **Checks:** mixed benchmark before and after (20 decisions); Rust tests + parity; runner + acceptance tests; treasury rehearsal 5 rounds with Gorget's logged decision times; the readiness check shows the low-funds levels.
+- **Undo:** `git checkout --` the files.
+
+## Step 34: new Gorget logo (4 Dec 2026)
+- **Status:** DONE for the marketing site (commit `6befa6f`, pushed to `main`; 7 files: logo.jpeg, site/public/{logo,logo-mark,icon}.png, icon.svg removed, Logo.tsx, layout.tsx; secret scan 0). The site builds; screenshot checked. Walkthrough logo changed in `web/` source but not yet rebuilt (the demo is running for a meeting). (user: "this is the logo. replace it and push it. i'll also deploy in vercel site.")
+- **What:** the user's `logo.jpeg` (701×534, cream mark + "GORGET" on dark) replaces the drawn gold crescent. Transparent PNGs are cut from it (alpha from brightness, so it sits cleanly on the black site): the full logo and the round mark alone (also the browser-tab icon). Used in the marketing site (`site/`: header, footer, icon) and in the walkthroughs (`web/app/_wt/Logo.tsx`).
+- **Push:** only the marketing site, the logo files and STEPS.md. The demo code (Steps 30–32) stays uncommitted for now, because the files of Step 32 also contain the unfinished, untested Step 33 edit.
+- **Check:** both sites build; screenshots of the site header and a walkthrough header; secret scan before the push.
+- **Undo:** `git revert` the commit.
+
+## Step 35: guardrails list as an Excel file (7 Dec 2026)
+- **Status:** DONE (user: "i want in a excel file. two sheets. one is for safe and other is for ai agent.")
+- **What:** `docs/Gorget-guardrails.xlsx` with two sheets, "Safe treasury" (R0–R12 + the GorgetGuard on-chain protections) and "AI agent" (AR1–AR10 + the GorgetAgentWallet protections). Taken from the Rust server code (`rules.rs`, `agent.rs`), not the spec. Includes a column "Usable for the incident tracker?" (no owner settings needed).
+- **Check:** opened with openpyxl and read back; no keys or addresses in it.
+- **Undo:** delete the file.
+
+## Step 36: real Safe activity on Base mainnet, feasibility check (8 Dec 2026)
+- **Status:** DONE 8 Dec 2026 (approved: "1. yes [read-only Base mainnet] 2. yes go with base 3. no need of full address now"). Result: **free is enough.**
+- **Findings:**
+  - Events (from Safe source v1.3.0 / v1.4.1 / v1.5.0 L2): `SafeMultiSigTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes,bytes)` = `0x66753cd2…1bed`, same in all three versions and carries every field (to, value, data, operation, gas fields). Owner/module/guard events: v1.3.0 has non-indexed args, v1.4.1 indexed (same topic, different layout).
+  - Base mainnet (chain 8453 confirmed) Safe L2 singletons from safe-deployments, code present: v1.3.0 `0x3E5c…D36E` and `0xfb1b…91EA`, v1.4.1 `0x29fc…C762`, v1.5.0 `0xEdd1…7C7e` (v1.5.0 not yet code-checked). Batching contracts allowed as delegatecall targets: v1.3.0 ×4, v1.4.1 ×2, v1.5.0 `0x2185…eB7` and `0xA83c…1836`.
+  - Free RPCs for `eth_getLogs` without an address: mainnet.base.org → 429 "request limit reached"; publicnode → needs an address; 1rpc → max 50 blocks; meowrpc → not supported; llamarpc → down; **base.drpc.org → works, max 100 blocks per call** (~4,320 calls per day to follow the chain; free-tier limits still to confirm).
+  - Sample: 15,000 blocks (50 min of chain, 150 random windows over 24 h): **191 Safe transactions from 69 Safes ≈ 5,500/day**. Rough sort (calldata only, MultiSend batches unpacked): 82% ordinary; delegatecall to a non-batching contract ~10% (one target `0xe811…9074` still unidentified, the rest to be checked); unlimited token approvals ~5%; gas-refund fields ~2%; owner/threshold change 2 and module enabled 1 in the sample (rare kinds need a full-day scan for real numbers).
+  - Not yet done: checking that each emitter is a genuine Safe proxy (slot 0 = known singleton) → Step 37.
+- **Goal of the phase (Steps 36–39):** a marketing-site page showing what kinds of risky Safe transactions happened recently on Base (owner changes, delegatecalls, modules, guard changes, token approvals), with the Gorget rule that controls each kind. Wording: "this kind of transaction happened", never "these were attacks". Short addresses only, with explorer links.
+- **This step is read-only:** public Base mainnet RPC (`https://mainnet.base.org`), no keys, no transactions, no money. No code in the repo changes; probe scripts live in the scratchpad.
+- **Actions:**
+  1. Take the Safe event definitions (`SafeMultiSigTransaction`, owner/threshold/module/guard/fallback events) from the official Safe source (v1.3.0 L2 and v1.4.1 L2) and compute their topic hashes with `cast keccak`.
+  2. Take the Base mainnet singleton addresses from `safe-deployments`; confirm code with `cast code`.
+  3. Measure what the free public RPC allows: max block range for `eth_getLogs` without an address filter, rate limit.
+  4. Count Safe transactions on Base over a recent window, and how many fall in each risky kind (first rough sort from the event data).
+- **Check:** numbers recorded here; a yes/no on "free is enough".
+- **Undo:** nothing to undo (read-only; scratchpad files only).
+
+## Decision log: public tracker wording (10 Dec 2026)
+- The user chose the co-founder's framing for the public tracker: "$500M+ scanned", flagged transactions logged as "catches" with `usd_at_risk`, file `incidents.json`. (user: "okay let's do as he said. we'll change it later when we are doing security and code reviews.")
+- Raised before the decision: "scanned" alone is fine; "catch"/"incident"/"at risk" on normal owner activity (e.g. unlimited approvals to well-known contracts, ~5% of all Safe txs in the Step 36 sample) can read as accusing real Safes and can be debunked. Alternative offered: "needed Gorget's approval", `flagged.json`.
+- **Reminder for the security/code review:** revisit this wording before any wider launch.
+
+### Step 36 addendum: Safe Transaction Service API (checked 11 Dec 2026, read-only)
+- Base service `https://api.safe.global/tx-service/base/` (v6.16.0). OpenAPI schema lists **no global "all pending transactions" endpoint**: pending (`executed=false`) multisig transactions are only listed per Safe (`/api/v2/safes/{address}/multisig-transactions/`), or one by one by safeTxHash.
+- Works without a key (addresses must be checksummed), but the response headers say `X-RateLimit-Limit: 5000` with a reset in ~2,592,000 s (**≈ 5,000 requests per 30 days** without a key). Auth scheme: `Authorization: Bearer <Safe API key>`; keyed limits not checked.
+- Conclusion: polling all Safe queues every 15–30 s is not possible on a free plan; the pending queue is postponed (recommendation to the user).
+
+## Step 37: Safe-activity tracker on Base mainnet (11 Dec 2026)
+- **Status:** DONE 12 Dec 2026, with 2 tracker bugs found (see "24 h run results" below; fixes proposed as Step 37b, not started). (approved: "yes, go ahead with step 37"; the same message also OKs read-only access to the other EVM mainnets for Step 38)
+- **What:** a new `tracker/` package (TypeScript, same pinned versions as `scripts/`: viem 2.57.18, tsx, typescript; installed with `--ignore-scripts`, no new packages). Each run:
+  1. reads new `SafeMultiSigTransaction` events on Base from the free dRPC endpoint (100 blocks per request), continuing from a saved checkpoint; first run goes back 24 h;
+  2. keeps only genuine Safes: proxy code hash on a verified list and slot 0 (before the tx) = an official Safe singleton (safe-deployments v1.3.0 / v1.4.1 / v1.5.0);
+  3. checks the owner-setting-free rules: R0 gas-refund fields; R2 delegatecall to a non-Safe-batching contract (batches unpacked); R3 slot 0 changed (read before/after, for txs with such a delegatecall); R4 owner/threshold events; R5 module/guard/fallback-handler events; R10 token approvals by the Safe; R14 unlimited approvals (allowance > token total supply, or unreadable supply → counted as unlimited);
+  4. measures money moved out (ETH value incl. batch items; ERC-20 `Transfer` logs from the Safe), priced with a free price API (DeFiLlama). Unpriced tokens count as $0. Prices are current, not historical (simplification, noted in stats);
+  5. writes `tracker/data/incidents.json` (tx hash, chain, short Safe address, rule(s), usd_at_risk) and `tracker/data/stats.json` (scanned tx count, scanned USD, counts per rule, window) and `tracker/data/state.json` (checkpoint).
+- **Wording:** co-founder's framing per the 10 Dec decision log.
+- **Fail closed for the numbers:** a window that fails to read is retried, never skipped silently; anything unreadable is reported in stats, not guessed.
+- **Not in this step:** website page, GitHub Actions, other chains, modules topic, R13; R14 in the Gorget server.
+- **Check:** unit tests (decoding, batch unpacking, rule sorting) on real Base transactions; a 24 h run with no errors; 5 flagged transactions hand-checked on Basescan.
+- **Undo:** delete `tracker/`.
+- **Progress (11 Dec 2026):**
+  - Built: `tracker/src/{config,decode,rules,rpc,prices,scan}.ts`, `tracker/test/{rules.test.ts,capture.ts,fixtures/}`. `npm audit`: 2 high (ws via viem, WebSocket only, unused) → `ws` overridden to 8.23.0 (released 12 Nov 2026) → 0 vulnerabilities. Type-check clean.
+  - Findings while building:
+    - Third genuine Safe proxy code (171 bytes, hash `0xd7d4…fb4c`), from the official v1.4.1 factory `0x4e1D…ec67` (checked via the Safe API /creation). Without it, real v1.4.1 Safes were wrongly rejected.
+    - dRPC's public endpoint rate-limits hard ("You reached Public endpoint rate limit"). Now: dRPC only for the log query (paced 1 req/s, ~1 retry per 120), everything else on mainnet.base.org + publicnode (both: archive reads, batches of 10, 4 req/s clean). 24 h backfill ≈ 75 min.
+    - Most R2 flags are delegatecalls to `0xE811…9074`: a 443-byte batching-style contract (contains the multiSend selector), not in safe-deployments, not verified on Sourcify; Basescan blocks automated lookups. R2 is correct (Gorget blocks it); identity unknown.
+    - R0 hand-check: the flagged tx had safeTxGas 150000 and a refundReceiver, but gasPrice 0, so no refund was paid. The message now lists exactly which fields were set.
+  - Tests: 15/15 pass (7 real Base receipts: plain payment, official batch, R2, R10+R14, R10, R4, R0; 8 constructed: R3, revoke, supply threshold, approval hidden in a batch, delegatecall in a batch, Permit2/NFT-all, failed execution, ERC-20 outflow).
+  - Independent hand-check with `cast` (Basescan blocks scripts): r4 = RemovedOwner + AddedOwner (owner swap) ✓; r14 = Approval value 2^256−1 ✓; r0 as above ✓.
+  - Note for Step 39: the root `.gitignore` ignores every `data/` folder, so `tracker/data/` needs an exception before incidents.json/stats.json can be committed.
+- **24 h run results (run finished 11 Dec 2026 06:46 UTC, exit 0; checked 12 Dec 2026):**
+  - Blocks 68,451,599 → 68,883,599 (4,321 windows, none skipped), 4,513 s, 8,089 RPC calls, 215 retries (all recovered: rate limits and dRPC timeouts).
+  - 6,214 Safe txs seen, 6,206 from genuine Safes (865 Safes genuine, 8 rejected). $41.7M scanned. 1,252 flagged ($4.54M "at risk"): R10 665, R14 529, R2 445, R0 130, R4 39, R5 25, R3 4.
+  - **Machine change:** the repo is now at `C:\gorget\Gorget\Gorget` on a different PC. This PC has no Node, git, Foundry or Python on PATH, so the tracker can't run here yet. The hand-check below used plain JSON-RPC from PowerShell (mainnet.base.org + publicnode, read-only).
+- **Hand-check of 6 flagged txs (12 Dec 2026, read-only RPC, receipts + slot 0 at block−1 and block):**
+  1. `0xee92…969d` (R2+R3+R5): delegatecall to `0x6439…72AC` = **official Safe v1.5.0 `SafeMigration`** (safe-deployments v1.5.0 `safe_migration.json`, canonical, listed for Base). Slot 0 went `0x29fc…C762` (v1.4.1 SafeL2) → `0xEdd1…7C7e` (v1.5.0 SafeL2), fallback handler changed. Flags are correct (Gorget would block an unapproved upgrade), but this is a **routine official upgrade**, not an attack. 3 of the 4 R3 flags are this same upgrade.
+  2. `0x0dde…f6bf` (R0+R2+R3): **R3 is a false positive.** The Safe `0x9496…60be` had **no code at block−1**; it was deployed inside this same tx (SafeSetup + ProxyCreation logs from the v1.3.0 factory `0xC228…10BC`), so "slot 0 before" read as 0. Code was also absent before and after its earlier tx at 07:50 (block 68,493,362), on both RPCs: this Safe is created and removed within transactions. It passed the genuine-Safe check anyway (state.json says "safe"). Likely cause: `scan.ts` line 102 keeps the **last** tx per Safe in a chunk (`new Map(...)` overwrites), so the slot-0 check ran against a later tx, not the first. R0 (refundReceiver set, gasPrice 0) and R2 (`0xB818…a19D`, unknown) are correct.
+  3. `0xc5b1…d4ed` (R4): `AddedOwner` on the Safe itself, call (op 0). ✓
+  4. `0x0732…ae16` (R5): `EnabledModule` via delegatecall to `0xA238…7761` (official v1.3.0 MultiSend, so no R2, correctly). ✓
+  5. `0xcbcc…1202` (R10, largest "at risk", $1.76M): `Approval` from the Safe through official MultiSendCallOnly `0x9641…02e2`; value ≈ 1.1×10²⁵, below unlimited, so no R14. ✓ "At risk" is the Safe's balance of that token, not money that moved.
+  6. `0xc085…d4ed` (R0): safeTxGas 289,665, baseGas 87,211, gasPrice > 0, refundReceiver 0 → the Safe paid a gas refund in ETH to the sender. ✓ Delegatecall to `0xA1da…102B` (official v1.3.0 MultiSendCallOnly), so no R2, correctly.
+- **Proposed Step 37b:** see below.
+
+## Step 37b: tracker fixes from the hand-check (12 Dec 2026)
+- **Status:** DONE 12 Dec 2026 (approved: "yes, go ahead with step 37b"). Check passed: see "Re-scan results".
+- **Why:** the Step 37 hand-check found (1) a Safe created and removed within transactions counted as genuine, and its creation reported as "slot 0 changed" (R3 false positive); (2) official Safe upgrades shown with no label, next to real risks.
+- **Actions:**
+  1. Write this entry.
+  2. `scan.ts` genuine-Safe check: check each Safe **per tx** (not one tx per chunk). A Safe tx counts as genuine only if, at block−1, the address had proxy code on the verified list **and** slot 0 = an official singleton. Cache by (Safe, block) only within a run's chunk; keep the "safe"/"not-safe" cache in state.json for Safes that passed with code at block−1 (code can't change for a normal proxy), never cache a "safe" verdict for an address with no code at block−1.
+  3. `rules.ts` R3: if slot 0 before is 0 (no Safe yet), don't flag R3; such txs are already excluded by (2), so this is belt and braces.
+  4. `config.ts`: list official Safe migration contracts on Base from safe-deployments (v1.5.0 `SafeMigration` `0x6439…72AC`, v1.4.1 `SafeToL2Migration` `0xfF83…9f69`; addresses taken from the safe-deployments JSON on 12 Dec 2026 and code-checked on Base). Delegatecalls to them stay flagged (R2/R3/R5: Gorget requires approval), but the incident gets `"label": "official Safe upgrade"` and the R2 message says so.
+  5. Tests: add cases for (2) via a unit test of the verdict function, (3), (4) (real receipt `0xee92…969d` if it can be captured, else constructed).
+  6. Run tests + type-check, then re-run the 24 h scan into `tracker/data/` (backup of the old run in `tracker/data/run-2026-12-11/`) and compare counts.
+- **Prerequisite:** Node.js ≥ 20 on this PC (not installed as of 12 Dec 2026). Code edits (2–5) can be written before; running needs Node.
+- **Files:** `tracker/src/{scan,rules,config}.ts`, `tracker/test/rules.test.ts`, `tracker/data/*`.
+- **Check:** tests pass; new run: Safe `0x9496…60be` not counted, R3 = 3 (all labelled "official Safe upgrade"), other counts close to the old run.
+- **Undo:** revert the edits in the files above; restore `tracker/data/` from the backup folder.
+- **Progress (12 Dec 2026):**
+  - Migration contracts verified: safe-deployments (main) lists for 8453 v1.4.1 `SafeMigration` `0x5266…DaC6`, v1.4.1 `SafeToL2Migration` `0xfF83…9f69`, v1.5.0 `SafeMigration` `0x6439…72AC`; on Base, `eth_getProof` (publicnode) code hash = the listed codeHash for all three. (v1.5.0 has no `SafeToL2Migration`.)
+  - Code written (not yet run, Node missing): `config.ts` `migrationContracts`; `rules.ts` `genuineSafeAt()` (code + slot 0 at block−1), `labelOf()`, R2 message names official upgrade contracts, R3 skipped when slot 0 before is empty; `scan.ts` checks every (Safe, block) at block−1 instead of caching one verdict per address, incidents get `label`, day stats get `officialUpgrades`, notes explain both.
+  - Fixtures captured read-only from publicnode in the existing format plus `safeBefore {code, slot0}` and `slot0After`: `test/fixtures/upgrade.json` (`0xee92…969d`), `test/fixtures/created-in-tx.json` (`0x0dde…f6bf`). 4 new tests.
+  - Cost of the new check: 2 extra reads per Safe tx (batched 10 per request), about +1,000 requests per day of chain.
+  - **Blocked on:** Node.js on this PC, to run type-check, tests and the re-scan.
+  - Node.js 26.15.0 LTS installed with `winget install OpenJS.NodeJS.LTS` (approved: "yes, run the winget install"). Type-check clean; **tests 19/19 pass** (15 old + 4 new).
+  - `scan.ts` gained optional `--from BLOCK --to BLOCK` (first run only) so the re-scan covers exactly the old run's blocks.
+  - Old results moved to `tracker/data/run-2026-12-11/`. Re-scan started 12 Dec 2026: `npx tsx src/scan.ts --from 68451599 --to 68883599` → `tracker/data/run-24h.log`. First two chunks match the old run (34 and 33 Safe txs, 7 and 6 flagged).
+  - The PC slept twice during the run (02:23–10:29, 11:09–11:37); the scan resumed by itself each time with nothing lost. After that, a background PowerShell held `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED)` until the scan process exited (approved: "yes, keep it awake while the scan runs"); no power settings changed.
+- **Re-scan results (finished 12 Dec 2026, exit 0, same blocks 68,451,599 → 68,883,599, 13,379 RPC calls, 181 retries all recovered):**
+
+  | | old (11 Dec) | new (37b) |
+  |---|---|---|
+  | genuine Safe txs | 6,206 | 6,204 |
+  | not counted (not a genuine Safe at block−1) | 8 | 10 |
+  | flagged | 1,252 | 1,250 |
+  | R0 / R2 / R3 / R4 / R5 / R10 / R14 | 130 / 445 / 4 / 39 / 25 / 665 / 529 | 129 / 444 / 3 / 39 / 25 / 664 / 529 |
+  | labelled "official Safe upgrade" | — | 3 |
+  | $ scanned / $ at risk | 41.74M / 4.54M | 41.83M / 4.63M |
+
+  - Exactly 2 incidents dropped, none added. Both are Safes **created inside the same tx** (no code at block−1; SafeSetup + ProxyCreation logs in the receipt): `0x0dde…f6bf` (Safe `0x9496…60be`, v1.3.0 factory, the R3 false positive) and `0x83f9…ce04` (Safe `0xb3c0…1FC6`, official v1.4.1 factory `0x4e1D…ec67`, R10). The old run counted them because its per-address cache checked a different tx of the same Safe.
+  - All 3 remaining R3 flags are the official v1.5.0 upgrade (`0x6439…72AC`) and carry the label. **No unexplained slot-0 change in 24 h of Base.**
+  - Dollar totals differ slightly because prices are fetched at run time (current prices, as noted in stats.json), not because of the code change.
+  - Trade-off (accepted in the plan): a genuine Safe that is created and used in one tx is now not counted (2 of ~6,200 txs per day).
+
+## Step 38: more chains for the tracker, part A: read-only feasibility check (12 Dec 2026)
+- **Status:** DONE 12 Dec 2026, see "Go / no-go" below (approved 12 Dec 2026: "yes, go ahead with step 38a").
+- **Plan agreed on 11 Dec:** Step 38 adds Ethereum (input-data route) plus Arbitrum, Optimism, Polygon, BNB Chain and Gnosis, each after a quick check like Step 36. Split into: **38a** feasibility (this entry), **38b** add the L2-style chains that pass, **38c** Ethereum.
+- **Why a check first:** on Base, 4 of 6 free RPCs refused what the tracker needs. Each chain can differ in free-RPC limits, archive access, event support and volume.
+- **Actions (per chain: Ethereum 1, Arbitrum 42161, Optimism 10, Polygon 137, BNB Chain 56, Gnosis 100):**
+  1. Confirm the chain id on each RPC.
+  2. From safe-deployments (main): Safe singletons (v1.3.0 / v1.4.1 / v1.5.0, L2 and non-L2), MultiSend / MultiSendCallOnly, migration contracts, factories. Confirm code and code hash on-chain (`eth_getProof` codeHash, since `cast` isn't installed here).
+  3. Free RPCs: which one allows `eth_getLogs` by topic without an address, and over how many blocks; which serve archive reads (`eth_getCode` / `eth_getStorageAt` at old blocks) and batches; rough rate limits.
+  4. Volume over sample windows: `SafeMultiSigTransaction` count (L2 event, full details) vs `ExecutionSuccess` + `ExecutionFailure` count (emitted by every Safe). The ratio is the coverage the current tracker would get; the gap is Safes on non-L2 singletons.
+  5. Ethereum only: for a sample of `ExecutionSuccess` logs, what share of their transactions call `execTransaction` on the Safe directly (details readable from the tx input), vs relayed through another contract (not readable without traces).
+  6. Estimate the 24 h backfill time per chain at the measured limits.
+- **No code changes; no keys; no transactions.** Probe scripts in the scratchpad (PowerShell, or Node now that it's installed).
+- **Check:** a table per chain here: chain id ✓, Safe contracts ✓, working free RPCs, coverage %, txs per day, backfill time, and a go / no-go for 38b / 38c.
+- **Undo:** nothing to undo (read-only).
+- **Findings (12 Dec 2026; probe script `probe.mjs` in the session scratchpad):**
+  - **Safe contracts:** safe-deployments (main) lists 23 contracts per chain (v1.3.0 / v1.4.1 / v1.5.0 singletons L2 + non-L2, MultiSend, MultiSendCallOnly, factories, migrations) for all 6 chains; `eth_getCode` + keccak = listed codeHash for **23/23 on every chain**. `execTransaction` selector `0x6a761202` recomputed with viem.
+  - **Free RPCs** (logs = `eth_getLogs` by topic, no address; archive = state ~2 days back; batch = JSON-RPC batch):
+
+    | Chain | Logs | Archive | Notes |
+    |---|---|---|---|
+    | Ethereum | rpc.flashbots.net (≥1,000 blocks), eth.drpc.org (100) | flashbots ✓, drpc ✓ | flashbots also batches; publicnode/1rpc no archive; llamarpc down; cloudflare errors |
+    | Arbitrum | arb1.arbitrum.io (≥1,000), drpc (100) | **none free** | arb1 keeps state ~20–90 min only ("missing trie node" beyond) |
+    | Optimism | mainnet.optimism.io (≥1,000), drpc (100) | both ✓ | |
+    | Polygon | polygon.drpc.org (100) | drpc ✓ | polygon-rpc.com disabled; 1rpc 50 blocks, no archive |
+    | BNB Chain | only 1rpc (50 blocks) | **none free** | bsc-dataseed "limit exceeded"; bsc.drpc.org rate-limited (429) |
+    | Gnosis | rpc.gnosischain.com (≥1,000), drpc (100) | gnosischain ✓ | |
+
+    publicnode refuses topic-only log queries on every chain (as on Base).
+  - **Volume** (24 sample windows over the last 24 h; `exec` = ExecutionSuccess/Failure from known Safe proxy code = every Safe tx; `L2 events` = SafeMultiSigTransaction = what the tracker reads today):
+
+    | Chain | Safe txs/day (exec) | L2 events/day | Coverage | Log windows/day |
+    |---|---|---|---|---|
+    | Base (for reference) | ~9,000 | ~6,500 | **72%** | 4,320 × 100 |
+    | Arbitrum | ~1,280 | ~570 | 44% | 311 × 1,000 |
+    | Optimism | ~440 | ~130 | 29% | 44 × 1,000 |
+    | Polygon | ~1,300 genuine | (see note) | — | 576 × 100 |
+    | BNB Chain | ~5,100 (rough: only 1,200 blocks sampled) | ~5,100 | ~100% | 3,838 × 50 |
+    | Gnosis | ~4,700 | ~3,900 | 83% | 18 × 1,000 |
+
+  - **Polygon note:** ~54,000 Safe-style events/day, but almost all come from a 124-byte proxy (not on our list) pointing to `0xe51a…a4a8`, a contract reporting VERSION "1.3." whose code matches **no** official Safe deployment and which isn't in safe-deployments: a modified Safe fork used by some app. The genuine-Safe check excludes it correctly. Genuine Safe activity ≈ 1,300/day.
+  - **Coverage gap, Base included:** Safes on the non-L2 singleton emit only ExecutionSuccess, not the detailed event. The current tracker misses ~28% of Base Safe txs; "$ scanned" is therefore an undercount. Reading those needs the tx input (direct `execTransaction` calls), the same route as Ethereum (38c).
+  - **Ethereum:** ~6,000 Safe txs/day (12 windows, 382 genuine Safes seen); only **10%** emit the detailed event. Of 150 sampled txs, **145 (97%) call `execTransaction` on the Safe directly**, so their details are in the tx input; 5 go through another contract (3 of them a Safe executing a Safe, i.e. nested Safes). Archive reads only on flashbots and drpc, and both rate-limited us during this probe (flashbots "over rate limit", drpc 429): the per-tx state reads (~6,000 × code + slot 0 + receipt + tx per day) need pacing tests in 38c.
+  - **Probe incident:** the first Ethereum probe hung for ~25 min in retries after flashbots rate-limited it; stopped (task `bn4zxmg7q`) and re-run lighter with current-state reads on publicnode.
+- **Go / no-go:**
+
+  | Chain | Verdict | Why |
+  |---|---|---|
+  | Optimism | **go** | official RPC does logs (≥1,000 blocks) + archive + batch; 44 windows/day; small volume. But events cover only 29%: worth it mainly with the input route. |
+  | Gnosis | **go** | official RPC does logs + archive + batch; 18 windows/day; ~4,700 txs/day, 83% via events. |
+  | Polygon | **go, with a change** | drpc only (logs + archive), shared rate limit with Base logs. ~54,000/day events from a non-official Safe fork would each cost a genuine-check read: needs a "not a Safe proxy" cache by code hash (safe direction: it only excludes). |
+  | Arbitrum | **live-only** | no free archive; official RPC keeps state ~20–90 min, so it works only if the tracker runs every ≤15 min near the tip (no 24 h backfill). Coverage 44%. |
+  | BNB Chain | **no-go (free)** | no free archive, logs only 50 blocks per call on 1rpc (3,838 calls/day), others refuse or rate-limit. Needs a paid/keyed RPC. |
+  | Ethereum | **go, via 38c** | 90% of txs need the input route; 97% are readable that way. Archive pacing to be tested. |
+
+- **Recommendation:** build the input route (38c) first, written for every chain: it raises Base coverage from ~72% to near 100% right away and is required for Ethereum, Optimism and Arbitrum to be meaningful. Then add Gnosis, Optimism, Polygon (38b), Ethereum, and Arbitrum in live mode. BNB waits for a keyed RPC.
+
+## Decision log: co-founder's tracker requests (13 Dec 2026)
+- Requests received (via the user): R13 off-chain intent match, R14 unlimited approvals, $500M+ scanned in 7 days on Ethereum + Base, Safe Transaction Service API for history, pending-queue polling every 15–30 s, module monitoring (`execTransactionFromModule`, Safes with active modules), public GitHub repo, scheduled runner committing `incidents.json`, simulation on Alchemy/Infura/public nodes.
+- **User decision:** "Use Safe's Transaction Service API for history / Poll the pending queue every 15–30 s: leave these two aside. we'll complete the remaining."
+- **Order agreed:** 38c input route → 38d Ethereum → module monitoring → Step 39 publish (repo, GitHub Actions, auto-committed `incidents.json`) → R14 and R13 in the Gorget server. Each step still gets a written plan and explicit approval.
+- Points raised to pass to the co-founder: R11 can't fire on Safes that don't use Gorget; tx hashes aren't anonymous; "catch"/"at risk" wording still to be revisited; his outside figures (Safe Q3 $44.75B, $6.45M module exploit) unverified; Safe API terms unchecked.
+
+## Step 38c: read Safe transactions from the transaction input ("input route") (13 Dec 2026)
+- **Status:** DONE 13 Dec 2026, see Results below (approved 13 Dec 2026: the user's reply to "go ahead with Step 38c … as the first move" was "leave these two aside. we'll complete the remaining.").
+- **Renumbering:** 38c = the input route, built for every chain and proven on Base. Adding Ethereum becomes **38d**; adding Gnosis / Optimism / Polygon stays **38b**; Arbitrum live mode later; BNB waits for a keyed RPC.
+- **Why:** Safes on the non-L2 singleton don't emit `SafeMultiSigTransaction`, only `ExecutionSuccess` / `ExecutionFailure`. The tracker misses them: ~28% of Base Safe txs, ~90% on Ethereum (Step 38a). For a direct call (97% of sampled Ethereum Safe txs), the full details are in the tx input: `execTransaction(to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, signatures)`, selector `0x6a761202`.
+- **Design:**
+  1. **Discovery:** the existing log query asks for 3 topics instead of 1: `SafeMultiSigTransaction`, `ExecutionSuccess`, `ExecutionFailure` (topics recomputed with viem; same number of log calls, more logs per call).
+  2. **One unit per execution:** each `ExecutionSuccess`/`ExecutionFailure` log is one Safe execution (Safe address, tx hash, log index). If the same Safe emitted a `SafeMultiSigTransaction` earlier in the same tx with no other execution in between → **event route** (unchanged code). Otherwise → **input route**. Never counted twice.
+  3. **Input route:** `eth_getTransactionByHash` (batched 10). Accept only if `tx.to` = the Safe, the input starts with `0x6a761202`, it decodes with the Safe ABI (viem `decodeFunctionData`), and that Safe has exactly one execution log in the tx. Then the decoded fields become the same `SafeTx` the rules already use. The unit's logs are the receipt logs before the execution log (the whole tx is that one Safe call). Success/failure comes from which event was emitted.
+  4. **Anything else is "unreadable", never guessed:** relayed calls (another contract calls the Safe), nested Safes, multiple executions of the same Safe in one tx without events, decode errors. Counted per day as `unreadableTxs`, with the reason, and listed in stats notes. (Nested Safe → Safe could be decoded one level deep later; not in this step.)
+  5. **Same genuine-Safe check** (code + slot 0 at block−1, Step 37b) for both routes, and the same rules (R0–R14), slot-0 reads, outflow and "at risk" logic.
+  6. **New fields:** incidents get `source: "event" | "input"`; day stats get `eventRouteTxs`, `inputRouteTxs`, `unreadableTxs` (by reason) and `allSafeExecutions` (so coverage = read / all is shown, not assumed). Notes updated.
+- **Integrity check (tests + hand-check, not per tx):** for input-route samples, recompute the EIP-712 safeTxHash from the decoded fields with the Safe's nonce (slot 5 at block−1) and chain id, and compare with the `txHash` in the `ExecutionSuccess` log. A match proves the decoded input is exactly what executed.
+- **Files:** `tracker/src/{config,decode,rules,scan}.ts`, `tracker/test/rules.test.ts`, new fixtures from real Base txs (a non-L2 Safe direct payment, a non-L2 Safe flagged tx if one exists, a relayed/unreadable case).
+- **Cost:** +1 `eth_getTransactionByHash` per input-route tx (~2,600/day on Base, ~260 batched requests) and receipts/state reads for the extra txs. 24 h Base backfill estimated ~1.5–2 h instead of ~75 min (to be measured).
+- **Check:**
+  1. Type-check clean; all old tests pass; new tests: input decode, unit split (event vs input route, no double count), unreadable cases, safeTxHash match on real fixtures.
+  2. Re-scan the same Base blocks (68,451,599 → 68,883,599) into a new folder: event-route results identical to the Step 37b run (6,204 txs, 1,250 flagged, same incidents); coverage = (event + input) / all genuine Safe executions **≥ 95%**; unreadable count and reasons reported.
+  3. Hand-check 5 input-route incidents on-chain (receipt, decoded fields, safeTxHash match).
+- **Undo:** revert the edits in the files above; the Step 37b results stay in `tracker/data/` until the new run is accepted (new run writes to `tracker/data/run-38c/` first).
+- **Not in this step:** new chains, website, GitHub Actions, nested-Safe decoding, wording review.
+- **Progress (13 Dec 2026):**
+  - Code: `src/units.ts` (new: `splitUnits`, `readInput`, `inputUnitLogs`), `decode.ts` `decodeExecTransactionInput` (viem `decodeFunctionData`), `config.ts` `SEL.execTransaction`, `rpc.ts` allows `eth_getTransactionByHash`, `scan.ts` (3-topic log query, two routes, coverage fields, `source` on incidents, `coverage` in last7Days, notes, clearer progress line).
+  - Fixture `test/fixtures/input-direct.json`: real Base non-L2 Safe `0x7d46…ba04`, direct `execTransaction`, tx `0x97e4…5752`, with code / slot 0 / nonce at block−1. No relayed example in the 38a sample, so relayed cases are constructed.
+  - **Tests 23/23 pass** (19 old + 4 new). The real-fixture test recomputes the EIP-712 safeTxHash (viem `hashTypedData`, domain chainId + Safe) from the decoded input and the nonce at block−1: **it equals the txHash in the Safe's `ExecutionSuccess` log**, so the decoded input is exactly what executed.
+  - Smoke run (first 30 windows): 43 genuine executions, 34 via events (same 34 / 7 flagged as Step 37b), 9 unreadable, all "relayed".
+  - Sampled the mix over the day (6 points × 12 windows, read-only): of 147 executions without the event, **133 direct**, 14 relayed. All relayed ones contain an `execTransaction` call inside their input (an app contract `0x8090…58a0`, selector `0xd85064c2`, executing several Safes; and nested Safe → Safe). Option for a later step: decode the embedded call and accept it only if its safeTxHash matches the execution log (same proof as the test).
+  - Full re-scan started 13 Dec 2026: `npx tsx src/scan.ts --from 68451599 --to 68883599 --out data/run-38c` → `data/run-38c/run.log`. Kept awake (user approved 13 Dec 2026). Finished 13 Dec 2026, exit 0. dRPC rate-limited 221 times and timed out 5 times; all were retried.
+- **Results (same 24 h of Base, blocks 68,451,599 → 68,883,599):**
+
+  | | Step 37b | Step 38c |
+  |---|---|---|
+  | Genuine Safe executions seen | (not counted) | **11,086** |
+  | Read via event route | 6,204 | 6,204 (identical) |
+  | Read via input route | — | **4,554** |
+  | Unreadable (all "relayed") | — | 328 |
+  | **Coverage** (read / all) | ~72% (Step 38a estimate) | **97%** (target ≥95% ✓) |
+  | Flagged | 1,250 | 1,257 (1,250 event + 7 input) |
+  | Executions failing the genuine check | 10 | 179 (see below) |
+  | USD scanned / "at risk" | $41.83M / $4.63M | $42.19M / $4.90M (current prices, a day later) |
+
+  - **Check 1** ✓ (tsc clean, tests 23/23).
+  - **Check 2** ✓: all 1,250 event-route incidents match Step 37b exactly (same ids, same rules; 0 missing, 0 extra, 0 different). Coverage 97%. The 328 unreadable are all "relayed".
+  - **Input-route incidents (7):** 6 × R0 and 1 × R10.
+    - 5 of the R0s are one Safe, `0xF866…e69E`, retrying a USDC transfer with `safeTxGas 50000`. Each failed inside (`ExecutionFailure`) but still used up a nonce. This is the A5 "failure without revert" case.
+    - The sixth R0 is a relayer refunding itself (`refundReceiver` = sender).
+    - The R10 is the Safe `0x0658…CCb5` approving 490,000 USDC to `0x3E25…7f8D`, with $398k at risk (the Safe's USDC balance).
+    - Non-L2 Safes on Base are mostly plain payments: 4,554 more txs, only 7 more flags.
+  - **Check 3** ✓: 5 input-route incidents hand-checked read-only (`0xdbf9…`, `0x7126…`, `0x1aa9…`, `0x27cb…`, `0x26ee…`). Each is a direct `execTransaction` to the Safe, and the decoded fields match the incident. **For each, the recomputed safeTxHash equals the hash in the Safe's execution log** at the Safe's nonce (2, 1, 2365, 2366, 2369). The approval log matches the R10 details.
+  - **Why "fails the genuine check" rose from 10 to 179:** non-L2 Safe-like contracts were never seen before; now their execution logs are read. 127 contracts in total:
+    - **104** use a 124-byte proxy (code hash `0x9256…`). It is Safe proxy logic (reads slot 0, answers `masterCopy()`, delegatecalls) compiled with solc 0.8.4, so it was not deployed by an official Safe factory. Its slot 0 = the official v1.3.0 singleton `0xd9Db…9552`.
+    - **21** have an official proxy and singleton today. Most likely they were created in the same block as their first transaction (Step 37b rule); this was not checked one by one.
+    - **2** are other unknown proxy/singleton pairs.
+    - All are left out (fail closed). Possible later step: accept the 124-byte proxy only if its factory can be verified.
+- **Status:** DONE (13 Dec 2026). Results are in `tracker/data/run-38c/`. The Step 37b results in `tracker/data/` are kept until we decide which folder Step 39 publishes.
+
+## Step 38d: add Ethereum mainnet to the tracker (planned 13 Dec 2026)
+- **Status:** DONE 13 Dec 2026, see Results (approved 13 Dec 2026: "yes, go ahead with step 38d"). One finding proposed as Step 38e.
+- **What:** run the same read-only tracker on Ethereum mainnet (chain 1). It uses the same rules and both routes (event and input), and gets its own section in `stats.json` and `incidents.json` (`chain: "ethereum"`).
+- **Why:** the co-founder asked for Ethereum + Base. Ethereum holds the largest Safe treasuries. Step 38a measured ~6,000 Safe txs/day there, with only 10% readable from events and 97% readable from the input route (now built, Step 38c).
+- **Read-only:** no keys, no transactions; the user's Step 36/38 exception covers reads only. Never touch the Bybit or attacker addresses (spec 3.3); they are only ever seen as data if they show up in logs.
+
+### Part 1: facts to verify before any code (read-only, recorded here)
+1. **Older Safe versions.** Many Ethereum treasuries run Safe v1.0.0, v1.1.1 or v1.2.0, which don't exist on Base. For each version, from safe-deployments (main, chain 1) and the safe-smart-account source at that tag, check:
+   - the singleton address, with the code hash checked on-chain (`eth_getProof`);
+   - that `execTransaction` has the same selector `0x6a761202` (v1.0.0 names the field `dataGas`; the types should be the same);
+   - that `ExecutionSuccess` / `ExecutionFailure` exist with the same topics, and where the hash sits (data or topic);
+   - that the config events (`AddedOwner`, `ChangedThreshold`, `EnabledModule`, …) have the same topics;
+   - the EIP-712 domain (versions before v1.3.0 have no chainId in the domain; this only matters for the hash check in the tests).
+   - **Recommendation:** include each old version that passes every point; leave out any that doesn't, and say so. Leaving them out would miss exactly the large, older treasuries.
+2. **Proxy code hashes on Ethereum.** Collect them on-chain: from `ProxyCreation` logs of the official factories (addresses from safe-deployments, code checked), read each created proxy's code and hash it. Only hashes produced by official factories go on the list. This method doesn't use the Safe Transaction Service.
+3. **The rest of the Ethereum config**, all from safe-deployments plus an on-chain code check:
+   - MultiSend / MultiSendCallOnly (all versions);
+   - migration contracts;
+   - Permit2's code at its address;
+   - the DeFiLlama prefix `ethereum`.
+4. **RPCs:**
+   - Does flashbots return `blockTimestamp` in logs? If not, the scan must look up block times. Today it stops with an error when they are missing (fail closed).
+   - Measure the largest log window, and a safe pace for archive reads on flashbots and drpc. Base on today's "stay N blocks behind the tip" rule, scaled to Ethereum's 12 s blocks. Current guess: ~64 blocks, about 13 min, to be confirmed.
+
+### Part 1 findings (13 Dec 2026, read-only; scripts in the session scratchpad `s38d\`)
+- **safe-deployments (main @ `1f94f2c`), chain 1:** 52 contracts listed across v1.0.0 to v1.5.0. **52/52** code hashes match on-chain (`deploy.mjs`). Old singletons:
+  - v1.0.0 `0xb6029EA3B2c51D09a50B53CA8012FeEB05bDa35A`
+  - v1.1.1 `0x34CfAC646f301356fAa8B21e94227e3583Fe3F5F`
+  - v1.2.0 `0x6851D6fDFAfD08c0295C392436245E5bc78B0185`
+  - v1.1.1 MultiSend `0x8D29bE29923b68abfDD21e541b9374737B49cdAD`
+  - Newer versions: same addresses as on Base.
+- **Source at each tag** (safe-smart-account, `source.mjs`):
+  - **v1.1.1, v1.2.0:**
+    - `execTransaction` selector `0x6a761202` ✓.
+    - `ExecutionSuccess(bytes32,uint256)` / `ExecutionFailure(bytes32,uint256)`: same topics, hash in data ✓.
+    - `AddedOwner` / `RemovedOwner` / `ChangedThreshold`: same ✓.
+    - `EnabledModule(Module)` / `DisabledModule(Module)`: a contract-type parameter is `address` in the ABI, so the topics are the same as v1.3.0's.
+    - EIP-712 domain `EIP712Domain(address verifyingContract)`, **no chainId** (typehash `0x035a…4749`).
+    - **No event when the fallback handler changes** (`setFallbackHandler` exists, emits nothing; no guards before v1.3.0) → Part 2 adds a decoded-call check for R5.
+    - v1.1.1 MultiSend: same packed format and `multiSend(bytes)` ✓.
+  - **v1.0.0: left out.** It emits no `ExecutionSuccess` (only `ExecutionFailed(bytes32)`), so its successful txs can't be found from logs.
+- **Proxy code hashes**, taken from the factories themselves (`proxycode.mjs`): read each official factory's `proxyCreationCode()`, then `eth_call` it as a contract creation to get the runtime code a real deployment leaves.
+  - v1.3.0 (both factories) `0xb89c…b000`, v1.4.1 `0xd7d4…fb4c`, v1.5.0 `0x4e38…a46f`: **identical on Ethereum and Base, which independently confirms the Step 37 Base list.**
+  - New for Ethereum: the **v1.1.1 factory** `0x76E2…1F9B` (also used for v1.2.0 Safes) → 170 bytes, `0xaea7d4252f6245f301e540cfbee27d3a88de543af8e49c5c62405d5499fab7e5`.
+  - (v1.0.0 factory: 110 bytes `0xf8ff…6eaf`; not used, since v1.0.0 is left out.)
+  - Historical `ProxyCreation` logs are not usable on free RPCs: publicnode "archive requests require a personal token"; drpc 100 blocks.
+- **RPCs** (`rpccheck.mjs`, `pace.mjs`):
+  - **flashbots:**
+    - topic-only logs up to **2,000 blocks** per call, `blockTimestamp` included, so no header lookups are needed;
+    - archive reads 24 h and 7 d back ✓;
+    - batches of 10 refused ("too many"); batches of 3–5 at a steady **~3.8 reads/s**: 30/30 OK.
+  - **drpc:** logs 100 blocks; batches ≤3; rate-limited us during the test → not used.
+  - **publicnode:** no archive, no topic-only logs → not used.
+  - **Estimate:** ~6,000 executions/day × ~4 reads + at-risk reads for flagged txs ≈ 40,000 reads ≈ **~3 h** for 24 h at 3.8/s. The smoke run will measure the real figure.
+- **Confirmations:** 64 blocks (~13 min, about 2 epochs, past the usual finality).
+
+### Part 2: code
+- `config.ts`:
+  - add `ETHEREUM` (logs from flashbots in large windows; state reads from flashbots + drpc, paced; block time 12 s);
+  - add a per-chain number of confirmation blocks;
+  - optional env vars `TRACKER_ETHEREUM_LOG_RPC` / `TRACKER_ETHEREUM_STATE_RPC` for a free keyed RPC later (never committed).
+- `scan.ts`:
+  - the confirmation count comes from the chain config;
+  - if logs lack `blockTimestamp`, fetch the block headers in batches (one per block that has Safe logs);
+  - no change in logic.
+- `rules.ts` / `units.ts`: only if Part 1 finds an old-version difference, such as where the hash sits.
+- **Base behaviour stays the same:** its values are unchanged.
+- **Tests:**
+  - a real Ethereum fixture: a direct `execTransaction` with its safeTxHash matching the log;
+  - one fixture per old version included, using its own domain;
+  - the Ethereum genuine-Safe check;
+  - all existing tests still pass.
+
+### Part 2 progress (13 Dec 2026)
+- `config.ts`:
+  - `ETHEREUM` added (flashbots for logs and state; state batches of 5, 1.3 s apart; 2,000-block log windows; 64 confirmations);
+  - v1.1.1 / v1.2.0 singletons, v1.1.1 MultiSend, v1.1.1 proxy hash;
+  - `confirmations` per chain (Base 10, unchanged);
+  - `SEL.setFallbackHandler` `0xf08a0323` (checked by test with viem `toFunctionSelector`).
+- `scan.ts`: confirmations come from the chain config. No timestamp lookup was needed, because flashbots logs carry `blockTimestamp`.
+- `rules.ts`: R5 also fires when the Safe calls its own `setFallbackHandler` (directly or inside an official batch) and the tx executed. The flag isn't doubled when the v1.3.0+ event is also present.
+- New real fixtures (read-only, flashbots):
+  - `eth-input-old.json`: a v1.1.1 Safe `0x5a8d…166a`, tx `0x866d…3c74`;
+  - `eth-input-v130.json`: a v1.3.0 Safe `0xcbef…d5d8` with the 170-byte v1.1.1-factory proxy, tx `0xd9db…40b8`.
+- **Tests 27/27 pass** (4 new). Both real Ethereum txs: genuine on Ethereum, and **the recomputed safeTxHash equals the execution log**. For v1.1.1 this uses the domain without chainId, which confirms the source reading. The v1.1.1 Safe is not genuine under Base's lists, as expected. tsc clean.
+- Rate limit: after a few minutes of probes, flashbots answered "over rate limit" to a batch of 4. Its budget is shared over time, so the pacing must stay conservative; the smoke run measures it.
+
+- **Smoke run 1 (13 Dec 2026): FAILED (closed).** `--chain ethereum --hours 1 --out data/run-38d-smoke`, blocks 26,621,701 → 26,622,001. It stopped at the first genuine-Safe check: `eth_getCode: over rate limit` 8 times. Nothing was written.
+  - Measured afterwards: flashbots serves `eth_getCode` steadily at **one call per 1.5–3 s** (40/40 OK), but gives a temporary penalty after bursts. Storage reads are not limited the same way.
+  - `eth_getProof` doesn't help (flashbots: "proof window exceeded" or 504; drpc gives no answer). drpc `eth_getCode`: 8 of 40 OK.
+  - The scanner reads code once per (Safe, block), about 6,000/day. At 1 per 2 s that alone is ~3.3 h.
+- **Proposed fix (waiting for approval): read each Safe's code once per run, and keep slot 0 per (Safe, block).**
+  - Why it is still exact: since Ethereum's Cancun upgrade (Mar 2024) and Base's matching Ecotone upgrade, `SELFDESTRUCT` only removes code in the same tx that created the contract. So once created, a contract's code can't change. Its code at block−1 is therefore either "none yet" or the same as its code now.
+  - "None yet" is still caught: slot 0 at block−1 is empty, so the Safe is not genuine (Step 37b rule unchanged).
+  - Code that is gone now → not genuine (fail closed).
+  - Cost: ~400 code reads/day on Ethereum instead of ~6,000. Applies to Base too; the Base 30-window smoke run must give the same numbers as Step 38c.
+  - Alternative: a free keyed RPC (an account you'd create), passed via `TRACKER_ETHEREUM_STATE_RPC`.
+- **Code fix approved and done (13 Dec 2026: "yes, go ahead with the code fix").**
+  - `codeFixedFromBlock` per chain, found on-chain as the first header with `blobGasUsed`: Ethereum **19,426,587** (block 19,426,586 has none), Base **11,792,527** (11,792,526 has none).
+  - From that block on, code is read once per Safe per run (`latest`, single requests), and slot 0 is read per (Safe, block) at block−1 in batches. Older blocks keep the per-block code read.
+  - tsc clean, tests 27/27.
+  - **Base check ✓:** the first 30 windows of the 38c range give 43 genuine, 34 event, 0 input, 9 unreadable, 7 flagged, the **same 7 incidents and rules** as run-38c (`data/run-38d-basecheck/`).
+- **Smoke run 2: FAILED (closed)** on `eth_getTransactionReceipt: over rate limit`. flashbots throttles any read that comes faster than it allows, not only `eth_getCode`.
+  - Tuning (one attempt, within Part 3): Ethereum state reads in batches of 3, 2 s apart; the RPC client waits out a penalty for up to ~6 min (12 tries, backoff up to 60 s) before failing closed. Applies to Base too, but only changes anything when requests fail.
+  - Smoke run 3 started after a 2-minute pause.
+- **Smoke run 3: FAILED (closed)** with `HTTP 403 "rpc method is not whitelisted"`.
+  - One call per method, 3 s apart: flashbots allows `eth_chainId`, `eth_blockNumber`, `eth_getLogs`, `eth_getCode`, `eth_getStorageAt`, `eth_getTransactionByHash`, `eth_getTransactionReceipt` and `eth_getBalance`, but **not `eth_call`**.
+  - The tracker needs `eth_call` for token `totalSupply` (R14) and `balanceOf` at the tx's block (usd_at_risk), an archive read.
+  - Run 3 got past the code and receipt reads with no throttling at the slower pace.
+  - The other free sources from Step 38a: publicnode has no archive ("personal token" needed); drpc allows archive `eth_call` but rate-limited us to about 1 in 4 calls.
+- **Stopped here as the plan says ("free RPCs keep refusing → stop and report"). Waiting for the user's choice:**
+  - (a) Probe a few more free Ethereum endpoints for archive `eth_call` (read-only, ~10 min). If one works, send only `eth_call` there: a small `rpc.ts` change.
+  - (b) A free keyed RPC (Alchemy / Infura account created by the user) via `TRACKER_ETHEREUM_STATE_RPC`. The key stays in a local git-ignored file.
+- **User chose (b) (13 Dec 2026):** gave a free Alchemy key.
+  - Stored only in `tracker/.env` (git-ignored by the root `.gitignore` `.env` rule) as `ALCHEMY_API_KEY`. `config.ts` loads it with `process.loadEnvFile`.
+  - Error messages carry only the host name, never the URL.
+  - Checked: 0 output files contain the key.
+- **Key test** (read-only, `alchemy.mjs`, key never printed):
+  - chain 1 ✓;
+  - archive `eth_call` / `getCode` / `getStorageAt` at 24 h and 7 d back ✓;
+  - batches of 10 ✓; 30/30 batches in 8 s.
+  - Free-plan `eth_getLogs`: 10 blocks only, so **logs stay on flashbots** (2,000 blocks) and **state reads go to Alchemy** (batches of 10, 250 ms apart). Without a key the config falls back to flashbots, which fails closed on `eth_call`.
+- **Smoke run 4 ✓** (1 h, blocks 26,622,610 → 26,622,910): **52 s, 203 RPC calls, 0 retries**.
+  - 154 executions, 148 genuine, **129 read (23 event, 106 input)**, 19 unreadable (all relayed): 87% coverage in this hour.
+  - 52 flagged: R10 42, R14 27, R0 7, R2 6, R4 4, R5 1. Mostly token approvals.
+  - Projected 24 h ≈ 20 min.
+- **Full 24 h Ethereum run started** → `data/run-38d/`.
+
+### Results (13 Dec 2026): 24 h of Ethereum, blocks 26,615,717 → 26,622,917
+- **Run:**
+  - 1,503 s (25 min), 3,665 RPC calls.
+  - 427 retries, all on Alchemy: "exceeded its compute units per second" (62) and bare HTTP errors (362); all recovered.
+  - 0 output files contain the key.
+
+  | | Ethereum 24 h |
+  |---|---|
+  | Safe executions seen / genuine | 3,939 / **3,893** |
+  | Read via event / input route | 304 / **3,378** |
+  | Unreadable (all "relayed") | 211 |
+  | **Coverage** | **94.6%** (target ≥90% ✓) |
+  | Fails the genuine check | 46 |
+  | Flagged | **808** (R10 623, R14 428, R0 152, R2 94, R5 30, R4 26, R3 12) |
+  | Labelled "official Safe upgrade" | 13 |
+  | USD scanned / "at risk" | **$54.2M** / $15.8M |
+
+  - Only 8% of Ethereum Safe txs were readable from events alone. The input route (Step 38c) gives 94.6%.
+  - Base + Ethereum together: ~$96M scanned per day, which projects to roughly $670M over 7 days. That's above the co-founder's $500M, but 7 days were not run.
+- **Check 1** ✓: tsc clean, tests 27/27.
+- **Check 2** ✓: every Ethereum address and hash was verified (Part 1).
+- **Check 3** ✓: coverage 94.6%; unreadable and not-genuine counts are reported above.
+- **Check 4** ✓: 5 incidents hand-checked read-only (`handcheck38d.mjs`, Alchemy). **All 5 safeTxHashes match the execution log**:
+  - `0x866d…3c74`: v1.1.1 Safe, **old domain without chainId**, nonce 113. Batch via MultiSendCallOnly with safeTxGas 109209 → R0 ✓. Approves 10M tokens of `0xaea4…ad85`, then **resets the approval to 0 in the same tx** (see finding).
+  - `0xafb7…2746`: v1.5.0 Safe, nonce 0. Batch with a max USDC approval to `0xC92E…0110` → R10 + R14 ✓.
+  - `0x4a6f…721f`: v1.3.0 Safe `swapOwner`; RemovedOwner + AddedOwner events → R4 ✓.
+  - `0x2fef…fdbf`: v1.5.0 Safe, nonce 0. Batch enabling module `0xf99b…8c23` → R5 ✓ (relevant to module monitoring).
+  - `0xe2d6…03af`: v1.4.1 Safe, delegatecall to unknown `0x6e7d…1Cae` → R2 ✓; `refundReceiver` set → R0 ✓.
+- **Check 5** ✓: Base check unchanged (same 7 incidents), done after the code-read change.
+- **Finding (proposed fix, not started): approvals reset to 0 in the same tx are still flagged.**
+  - A batch "approve → use → approve 0" leaves no permission behind, but R10 flags it and counts the token balance as at risk.
+  - Measured with the Safe's own `Approval` logs, last value per (token, spender) = 0 (`revoked.mjs`):
+    - **Ethereum:** 15 of 623 R10 incidents, but **$8.2M of the $15.8M at risk**, mostly `0x866d…`.
+    - **Base (run-38c):** 14 of 665, $491. 5 of those are also R14: the allowance used up exactly, so the token logged 0.
+  - Proposed fix: drop R10/R14 for a (token, spender) only when the tx's own `Approval` logs end at 0 for it. Explicit evidence only; no log → still flagged.
+- **Alchemy free plan:** the per-second compute limit was hit at batches of 10 every 250 ms (recovered by retries). Monthly usage is not known here; worth a look in the Alchemy dashboard before 7-day runs.
+- **Status:** DONE (13 Dec 2026), with one finding (the approval reset above), proposed as Step 38e. Results are in `tracker/data/run-38d/`.
+
+### Part 3: runs (output to `tracker/data/run-38d/`, nothing overwritten)
+1. **Smoke run:** 1 hour of Ethereum blocks. Measure RPC calls, retries and time, then project the cost of 24 h. **If the projection is over ~4 h, or the free RPCs keep refusing, stop and report** (with options: slower pacing, or a free keyed RPC that you'd sign up for).
+2. **Full run:** 24 h of Ethereum (keep-awake only if you approve it then).
+3. **Base check:** a 30-window Base smoke run must give the same numbers as Step 38c (34 event, 7 flagged; the 38c input counts for the same blocks).
+
+### Check (done when)
+1. tsc clean; all tests pass.
+2. Every Ethereum address and hash in the config has been verified (Part 1), with notes here.
+3. Ethereum 24 h:
+   - coverage (read / all genuine executions) **≥ 90%**. 38a estimates ~97%, but old versions or relayers may lower it; the real figure is reported either way;
+   - unreadable executions and "fails the genuine check" counted and explained.
+4. 5 Ethereum incidents hand-checked on-chain (decoded fields, safeTxHash match, rule facts). At least one of them is from an old Safe version, if any were flagged.
+5. Base smoke numbers unchanged.
+
+### Other notes
+- **Undo:** remove `ETHEREUM` from `config.ts` and revert the small `scan.ts` changes; delete `tracker/data/run-38d/`. Base data is untouched.
+- **Not in this step:**
+  - 7 days of history (the co-founder's "$500M in 7 days"): decided after we know what 24 h costs;
+  - module monitoring (next step);
+  - publishing (Step 39);
+  - decoding relayed calls;
+  - accepting the non-official 124-byte proxy;
+  - other chains.
+- **Honest caveats for the results:**
+  - "USD scanned" uses current prices;
+  - ETH moved by unknown delegatecalls isn't seen without tracing (same as Base);
+  - the free RPCs may make the run slow.
+
+## Step 38e: don't flag approvals that end at 0 in the same transaction (planned 14 Dec 2026)
+- **Status:** DONE (approved 14 Dec 2026: "yes, go ahead with step 38e and keep it awake").
+- **What:** R10 (approval granted) and R14 (unlimited approval) skip a (token, spender) pair when the transaction's own logs show that this Safe's allowance for it **ended at 0**.
+- **Why:** batches often do "approve → use → approve 0" (or use the allowance up exactly), which leaves no permission behind. The Step 38d hand-check found one (`0x866d…`), and the count is:
+  - **Ethereum:** 15 of 623 R10 incidents, but **$8.2M of the $15.8M** "at risk";
+  - **Base:** 14 of 665, $491.
+  - Publishing these as "at risk" would overstate the Ethereum figure by about half.
+- **Rule (explicit evidence only, so it stays fail-closed):**
+  1. For each ERC-20 grant found in the decoded calls (Step 37 logic, unchanged), look at the unit's logs: ERC-20 `Approval` events (3 topics) emitted **by that token**, with **owner = this Safe** and **spender = the grant's spender**.
+  2. If there is at least one, and the **last** one (highest log index) has value 0 → no R10/R14 for that grant.
+  3. Otherwise (no log, last value > 0, or data unreadable) → flagged as today.
+  4. Not changed: Permit2 grants (Permit2 logs its own event; still flagged), NFT approvals, and grants inside unknown delegatecalls (R2 already flags those).
+- **Effect on the incident:**
+  - If R10/R14 were its only rules, the tx is no longer an incident.
+  - If it has other rules (like `0x866d…`, which also has R0), it stays, with "at risk" computed by the Safe-wide method as for any non-approval rule. **So `0x866d…` may still show a large figure.** The check reports what actually changes, and the "at risk" wording stays on the open wording-review list.
+- **Files:**
+  - `tracker/src/rules.ts`: `approvalsOf` gets the filter, so both `classify` and the at-risk token list use it.
+  - `tracker/test/rules.test.ts`: new tests:
+    - approve X then approve 0 → no R10;
+    - approve X, then a log ending at Y > 0 → R10;
+    - approve with no Approval log → R10 (fail closed);
+    - a log for a different spender or owner doesn't count;
+    - existing real fixtures unchanged.
+  - A real fixture from `0x866d…` (read-only capture): R0 kept, R10 gone.
+- **Check:**
+  1. tsc clean, all tests pass.
+  2. Re-run both chains over the same blocks into new folders: Base 68,451,599 → 68,883,599 (`data/run-38e-base`, ~1.5 h on free RPCs; keep-awake if you approve) and Ethereum 26,615,717 → 26,622,917 (`data/run-38e-eth`, ~25 min with Alchemy).
+  3. Compared with run-38c / run-38d, **the only incidents that differ are the ones `revoked.mjs` listed** (Ethereum 15, Base 14):
+     - each loses R10/R14, or disappears when nothing else is left;
+     - every other incident has the same id and rules;
+     - new "at risk" totals reported.
+  4. Hand-check 3 of the changed txs on-chain (the Approval logs end at 0).
+- **Undo:** revert `rules.ts` and the tests; the new run folders can be deleted. run-38c and run-38d stay untouched.
+- **Not in this step:** reading the allowance on-chain (`allowance()` at the end of the tx), Permit2 resets, the "at risk" wording, publishing.
+- **Progress (14 Dec 2026):**
+  - `rules.ts`: new `endsAtZero`; `approvalsOf(tx, chain, logs, safe)` now requires the Safe, so every caller (`classify`, the scan's totalSupply list and its at-risk token list) uses the filter.
+  - Fixture `eth-approve-reset.json` (tx `0x866d…`, read-only via Alchemy, no key inside).
+  - Tests **29/29** (2 new): the real tx gives R0 only (R10 gone); constructed cases cover reset → not flagged, ends > 0, no log, other spender / owner / token, and an unreadable value. tsc clean.
+  - Both re-runs started in parallel (`data/run-38e-base`, `data/run-38e-eth`), with keep-awake until both scans exit.
+- **Result, Ethereum (14 Dec 2026):** re-run finished (17 min; 448 Alchemy retries, all recovered: "compute units per second" throughput limit).
+  - Counts identical to 38d: 3,893 genuine, 3,682 read, 211 unreadable, coverage 94.6%.
+  - Flagged 808 → **794**. Compared incident by incident (`compare38e.mjs`): 793 same id and rules, **14 gone** (all R10-only), **1 changed** (`0x866d…`: R0+R10 → R0), **0 unexpected**. Exactly the 15 that `revoked.mjs` listed.
+  - "At risk" $15.81M → $15.76M. The $8.2M of `0x866d…` stays, because R0 still applies there (as the plan warned); its figure moved slightly with current prices.
+  - Hand-check (read-only, Alchemy) of `0xcbc3…`, `0x20b2…`, `0x91c8…`: in each, every allowance owned by the Safe ends at 0. The remaining large approvals in those txs are owned by other contracts, not the Safe.
+- **Result, Base (14 Dec 2026):** re-run finished (~80 min on public RPCs; rate-limit retries all recovered).
+  - Counts identical to run-38c: 10,758 read, coverage 97%.
+  - Flagged 1,257 → **1,243**: **14 gone** (R10 or R10+R14 only), **0 changed, 0 unexpected**. Exactly the 14 that `revoked.mjs` listed.
+  - "At risk" $4.897M → $4.877M.
+  - Hand-check (read-only, mainnet.base.org) of `0xc7f2…`, `0x34bf…`, `0x1c70…`: every allowance owned by the Safe ends at 0. In `0xc7f2…` the Safe was called through a relayer, so the tx's `to` is another address.
+
+## Overnight work order (14 Dec 2026)
+- **User instruction (14 Dec 2026):** "Module monitoring … Step 39, publish … R14 in the Gorget server … R13 in the Gorget server … complete till here without asking approvals. i'll sleep."
+- This waives the per-step approval for **these four steps only**. Each is still written here before it starts, and its status is updated, failures included.
+- **Limits kept regardless:**
+  - nothing is pushed to GitHub, and no public repo is created (needs the user's login, and public vs private is the user's and founder's decision);
+  - no Base mainnet writes, no mainnet keys;
+  - no secrets in any committed file;
+  - tool installs only without admin rights (no UAC prompt can be answered at night).
+- **Order:** finish 38e → 38f module monitoring → 39 publish (prepared, not pushed) → 40 R14 → 41 R13.
+
+## Step 38f: module monitoring in the tracker (14 Dec 2026)
+- **Status:** PLANNED (covered by the overnight instruction above).
+- **Why:** Safe modules can execute without owner signatures, and in v1.4.1 they skip the Guard (spec 3.2, A15). The co-founder asked to "flag any Safe that already has an active module enabled (getModulesPaginated()), and monitor execTransactionFromModule events".
+- **What:**
+  1. **Verify first** (safe-smart-account source per tag, recomputed topics; nothing from memory):
+     - `ExecutionFromModuleSuccess(address)` / `ExecutionFromModuleFailure(address)` (v1.1.1+);
+     - `SafeModuleTransaction(address,address,uint256,bytes,uint8)` (L2 singletons; gives to/value/data/operation);
+     - `getModulesPaginated(address,uint256)`.
+  2. **Discovery:** the log query adds these 3 topics. Each `ExecutionFromModule*` log from a genuine Safe (same check as other Safe txs, at block−1) is one **module execution**.
+     - Its logs are those after the previous execution log of the same Safe in that tx, up to the module log.
+     - L2 Safes: its details come from the `SafeModuleTransaction` event. Other Safes: no call details (the call goes through the module's own contract), so only the log rules apply.
+  3. **Rules for module executions**, each incident labelled **"via module (Guard bypassed)"**:
+     - from logs: R4 (owners/threshold), R5 (modules/guard/fallback), R10/R14 (approvals from the Safe's own `Approval` logs, with the 38e end-at-0 rule);
+     - L2 details only: R2 (delegatecall by a module to anything but Safe's own batching), R3 (slot 0 read before/after when there's a delegatecall);
+     - outflow (ETH from L2 value, tokens from `Transfer` logs) is counted in "USD scanned".
+  4. **Stats:** `moduleTxs`, `moduleUsdMoved`, `moduleFlagged` per day.
+  5. **Safes with active modules:** at the end of each run, for every genuine Safe seen, `getModulesPaginated(0x…01, 10)` at the checkpoint block → `modules.json`: Safe, modules (and whether more than 10), module executions and USD moved in the window. An unreadable result is listed as "unknown", never as "none".
+- **Files:** `tracker/src/{config,units,scan,rules}.ts`; tests in `tracker/test/rules.test.ts`; real fixtures of a module execution (L2 and non-L2 if found).
+- **Check:**
+  1. tsc clean, all tests pass (new: unit split for module logs, no double count with normal executions, label, log-based rules).
+  2. A 1-hour smoke run on each chain; module executions hand-checked on-chain (2–3: module log present, Safe genuine, rules right).
+  3. A full 24 h re-run of both chains (`data/run-38f-*`): normal-route incidents identical to 38e; module numbers reported.
+- **Undo:** revert the files; delete the new run folders.
+- **Status update:** DONE (14 Dec 2026), except the full 24 h Base re-run (Check 3 for Base), which is left as a decision for the user (see below).
+- **Progress:**
+  - Verified: the topics and selector are recomputed in a test (`keccak256` of each signature), not copied.
+  - Code:
+    - `units.ts`: `splitModuleUnits`, `moduleUnitLogs`, `decodeSafeModuleTransaction`, `ownerRange`, `insideOwnerExec`;
+    - `rules.ts`: `classifyModule`, `logApprovals`;
+    - `scan.ts`: module discovery and stats, `modules.json`, notes.
+  - **Changes from the plan, found while testing:**
+    1. **R3 also without call details.** Non-L2 Safes give no call details, so slot 0 is read before/after for those module executions too (otherwise a module overwriting slot 0 on a non-L2 Safe would go unseen).
+    2. **Module totals are kept apart** (`moduleTxs`, `moduleUsdMoved`, `moduleFlagged`, `moduleUsdAtRisk`, `moduleByRule`; summary `modulesLast7Days`).
+       - They are not added to `usdScanned` / `flaggedTxs` / `byRule`, which stay owner-signed only. Mixing them would change the flagged share, since `safeTxs` counts owner-signed executions.
+       - Module money flows also don't feed the "tracked tokens" list used for owner-signed at-risk figures, so those stay identical to 38e.
+    3. **Hand-check finding 1 (`0xb900…`, Ethereum):** an owner-signed `execTransaction` enabled a module and a module call ran *inside* it.
+       - The module unit (no L2 details, so its range starts at the tx start) took the outer tx's "module enabled" (R5) and approvals.
+       - Fix: a module execution inside the range of a **read** owner-signed execution of the same Safe keeps only R2 (its own delegatecall). Its logs are already judged in that owner-signed incident. Counted as `moduleInsideOwnerTx`.
+       - If the owner-signed execution was unreadable, the module unit is judged in full (fail closed).
+    4. **Hand-check finding 2 (`0xda86…`, Ethereum):** one module call approved a token, and a later module call in the same tx reset it to 0. Bots often split approve → use → reset across module calls.
+       - Fix: for module executions, approvals are judged **at the end of the tx** (the last Approval log in the whole receipt for that token, Safe and spender). Owner-signed units keep the 38e per-unit rule.
+  - Tests **41/41** (12 new), with real fixtures:
+    - `base-module-l2` (nested module calls of two Safes);
+    - `base-module-nol2`, `eth-module-l2`, `eth-module-nol2`;
+    - `eth-module-reset` (finding 2), `eth-module-nested` (finding 1), `eth-module-delegatecall`;
+    - constructed cases. No key in any fixture.
+  - **Ethereum 1-hour smoke** (blocks 26,622,618 → 26,622,917), 84 s:
+    - 91 module executions (90 genuine, 84 without call details, 1 inside an owner-signed tx), **4 flagged**: R2 ×3, R10 ×2, $616 at risk;
+    - 103 genuine Safes checked, **24 with modules enabled**, 0 unreadable;
+    - owner-signed incidents in this range **identical to run-38e-eth** (52 = 52, same ids and rules).
+  - **Hand-checks (read-only):**
+    - `0x9c89…`: genuine v1.4.1 L2 Safe; all 3 `SafeModuleTransaction` logs have operation 1 to `0xFD16…` → R2 correct.
+    - `0x435a…`: v1.4.1 L2 Safe; the module leaves a USDT allowance of about $1.91 to `0x8b1f…` at the end → R10 correct.
+    - `0xb900…` and `0xda86…`: the findings above, now not flagged.
+  - **Volume note:** Base has far more module executions than Ethereum (a sample: 182 module txs in 300 blocks, about 260,000 a day). The Base 24 h run will take longer; measured in the Base smoke run.
+  - **Ethereum 24 h, first run (`data/run-38f-eth`):**
+    - owner-signed incidents **identical to run-38e-eth** (794 = 794, 0 differences);
+    - module executions: 1,443 genuine, **161 flagged** (R10 145, R2 21, R14 16, R5 2, R4 1), $315k at risk; 1,133 without call details, 9 inside an owner-signed tx, 80 from unverified contracts;
+    - 281 Safes with modules enabled, **32 "unknown"**.
+  - **Bug found from the 32 unknowns (pre-existing, also in 38e):** reading those Safes again one by one worked, so the failures were temporary. Rate-limit answers from the RPC ("429", "-32005", "compute units exceeded" …) reached the `allowError` path, which turns an expected revert into "no value". So a rate-limited read looked like a revert:
+    - `getModulesPaginated` → "unknown" (harmless: fail closed);
+    - `totalSupply` → "unreadable" → a **false R14** "unlimited approval" (possible in owner-signed incidents too).
+    - Fix: `rpc.ts` `isTransient(err)`; transient errors are always retried and never handed to `allowError`. Test added (42/42), tsc clean.
+  - **Base 1-hour smoke** (blocks 68,865,600 → 68,883,599), before the rpc fix:
+    - took **1,552 s for one hour of chain** (about 26 min);
+    - owner-signed incidents identical to run-38e-base (33 = 33);
+    - 14,567 genuine module executions (2,113 from unverified contracts, 194 without call details, 0 inside owner-signed txs); **213 flagged** (R10 212, R2 3, R5 1, R14 1), $264k at risk;
+    - 5,111 Safes checked: **4,700 with modules**, 366 unreadable (rate limits, see the fix).
+    - Hand-check `0x911a…` (read-only): Safe `0x0d7c…` is v1.4.1 L2 (slot 0 `0x29fc…`); module `0x75cf…` calls MultiSend; USDC `Approval` of 130,000 units ($0.13) to `0xeE8F…` (log #19); later module calls in the tx emit no further Approval → allowance left open → **R10 correct**. The $5,944 "at risk" is the Safe's USDC balance.
+  - **Ethereum 24 h re-run with the rpc fix (`data/run-38f-eth2`):**
+    - the RPC hit its per-second limit many times during the run (eth_getTransactionByHash 27, receipts 23, eth_call 6 …). All were retried and recovered;
+    - owner-signed incidents **identical to run-38e-eth** (794 = 794, same ids and rules; at-risk and scanned USD differ by <1% from token prices read at a different time);
+    - module results identical to the first run (1,443 executions, 161 flagged, same rule counts);
+    - **282 Safes with modules, 0 unknown** (was 32 unknown). 5 Safes have more than 10 modules.
+    - The fix changed no incident in this window. The false-R14 risk it removes did not occur here, but would on a busier run.
+  - **Decision for the user (not done overnight):** a full 24 h Base re-run would take about **10 hours** on free RPCs, so it was not started. Options: (a) accept the smoke run as the Base check; (b) run it on a paid RPC; (c) turn module monitoring off for Base.
+  - **14 Dec 2026, user said "do it":** the full 24 h Base re-run was started (blocks 68,451,599 → 68,883,599, same as run-38e-base, into `data/run-38f-base`; read-only, free RPCs, keep-awake until it exits; expected about 10 h). Check: owner-signed incidents identical to run-38e-base; module numbers reported; 0 unknown expected. Undo: delete the folder.
+  - **Workflow change:** the Base cap in `.github/workflows/tracker.yml` was lowered from 3,000 to **1,200 windows** (≈6.7 h of chain, ≈3 h of run time), so one run stays inside GitHub's time limit while keeping up with the 6-hourly schedule. YAML re-parsed: 12 steps.
+
+## Step 39: publish the tracker: prepared locally, not pushed (14 Dec 2026)
+- **Status:** PLANNED (covered by the overnight instruction; the push itself stays with the user).
+- **What:**
+  1. A small installer-free git (MinGit, the official portable build from git-for-windows) in the session scratchpad, only to check ignore rules and what a commit would contain. No commit, no push.
+  2. `.gitignore`: allow `tracker/data/published/` only (`incidents.json`, `stats.json`, `modules.json`). Every other `data/` stays ignored, including the run folders, logs and state.
+  3. `tracker/scripts/publish.ts`: copies the accepted run's outputs into `tracker/data/published/` with only the public fields: tx_hash, chain, block, time, safe (shortened), failed rules, details, usd_at_risk, usd_moved, label, source.
+  4. `.github/workflows/tracker.yml`: a schedule every 6 hours plus a manual run.
+     - Node 22, `npm ci`, then scan both chains from the saved checkpoint, then publish, then commit `tracker/data/published/` only if it changed.
+     - Alchemy key from the GitHub secret `ALCHEMY_API_KEY`, never echoed.
+     - Fails closed: a failed scan commits nothing.
+     - The checkpoint (`state.json`) is kept with the GitHub Actions cache, so nothing private is committed.
+  5. `tracker/README.md`: what it does, rules, honest caveats (current prices, "at risk" meaning, coverage), how to run locally, secrets.
+- **Check:**
+  - tsc and tests pass;
+  - `git check-ignore` confirms `.env` files, keys, scratch and run folders are ignored, and the published files are not;
+  - a secret scan of every file a commit would add (patterns: `alch_`, `PRIVATE_KEY=0x`, 64-hex keys in `.env`-like files) finds nothing;
+  - the workflow YAML is parsed with a YAML parser.
+- **Left for the user:** a GitHub repo choice (public or private; the remote today is `Abishek129/gorget-website`), adding the `ALCHEMY_API_KEY` secret, the first commit and push.
+- **Undo:** delete the new files; revert `.gitignore`.
+- **Status update:** DONE as prepared, **not committed and not pushed** (14 Dec 2026).
+- **Result:**
+  - **Files:**
+    - `tracker/scripts/publish.ts`: public fields only. Fails closed on any malformed input, an unshortened Safe address or anything that looks like a key.
+    - `tracker/scripts/seed-live.ts` (**new**, not in the plan): if the Actions cache is lost, it rebuilds the checkpoint and incident list from the published files. Without it, a lost cache would reset history.
+    - `.github/workflows/tracker.yml`, `tracker/README.md`;
+    - `.gitignore` (`!tracker/data/`, `tracker/data/*`, `!tracker/data/published/`);
+    - `tsconfig` includes `scripts/`; `npm run publish`.
+  - **Design detail:** the scanner works in `tracker/data/live/`, which is kept in the Actions cache and never committed. Each run is capped (Base 3,000 windows = 300,000 blocks, Ethereum 200 windows), so a long gap is caught up over several runs instead of hitting the 5 h job limit. The scanner state is saved even after a failed scan, but publish and commit run only after success.
+  - **Checks:**
+    - **MinGit:** portable git 2.56.1 (official release; SHA-256 equals the release digest; Authenticode signature valid), in the scratchpad. Used read-only.
+    - **`git check-ignore --no-index`:** ignored are all `.env` files, `tracker/data/{state,stats}.json`, run folders, `data/live/*`, logs, `*.tmp` and `state.json` even inside `published/`. Included are the 3 published files, the scripts, the tests and the workflow.
+    - **Secret scan** of every changed or untracked file in the repo (63 files: `alch_…`, Alchemy URL with key, `PRIVATE_KEY=0x…`, PEM keys): **0 hits**.
+    - **Workflow YAML** parsed with `yaml@2` in strict mode (unique keys): 12 steps in the planned order; the secret is only passed via `env`, never echoed.
+    - `publish.ts` on the 38f Ethereum smoke output: 56 incidents, 24 Safes with modules. Round trip publish → seed → identical incidents and checkpoint; a second seed does nothing.
+    - tsc and tests (41/41) green.
+  - **Noticed while checking (for the user, not touched):** the working tree also has older uncommitted changes outside the tracker:
+    - `web/app` (including a rename to `web/app/_wt`);
+    - `gorget-rs`, `acceptance`, `scripts`;
+    - `docs/Gorget-guardrails.xlsx`;
+    - and a `WhatsApp Image 2026-12-01 at 2.56.37 PM.jpeg` in the repo root.
+    - Decide what goes into the first commit; the image probably shouldn't.
+
+## Step 40: R14 in the Gorget server: no unlimited token approvals (14 Dec 2026)
+- **Status:** PLANNED (covered by the overnight instruction).
+- **Rule R14:** block any approval the simulated tx grants, **even to an allowed spender**, when it is unlimited:
+  - ERC-20 `Approval` value ≥ 2^255 (covers `type(uint256).max` and near-max);
+  - Permit2 approval amount = `type(uint160).max`;
+  - `ApprovalForAll(…, true)`.
+  - Optional policy field `maxApprovalUsd`: for priced tokens, an allowance above it is also blocked.
+- **Gap found while planning:** the simulator only reads ERC-20/721 `Approval` and `ApprovalForAll`. A Safe calling **Permit2 `approve`** emits Permit2's own event, which nobody reads today, so **R10 misses it as well**.
+  - Fix: the simulator also reports Permit2 `Approval(address,address,address,uint160,uint48)` when emitted by the Permit2 address (topic recomputed; Permit2 code checked on Base Sepolia). R10 and R14 both use it.
+- **Files:** `gorget-rs/gorget-sim/src/simulate.rs`, `gorget-rs/gorget-server/src/{rules,policy}.rs` (unit tests); the TS reference backend (`backend/src/{rules,simulate}.ts`) is kept in step for parity; a new acceptance scenario "unlimited approval to an allowed spender → blocked R14".
+- **Toolchain (this PC has none):**
+  - Rust 1.92.0, GNU host (MSVC needs an admin install), installed per user with `rustup-init`;
+  - MinGW-w64 GCC for the C parts (blst, c-kzg, ring, secp256k1), via winget portable or zip, per user;
+  - Foundry 1.10.0 Windows binaries (Anvil for the acceptance suite), per user.
+  - **If the toolchain can't be set up without admin rights, the code and tests are still written, the step is marked "built, not compiled", and the reason is recorded.**
+- **Check:**
+  - `cargo test` (sim + server) green;
+  - TS backend tests green;
+  - acceptance suite green, including the new scenario, if Anvil runs here.
+- **Undo:** revert the files.
+- **Status update:** DONE (14 Dec 2026).
+- **Result:**
+  - **Verified first:**
+    - Permit2 events read from the Uniswap/permit2 source (`IAllowanceTransfer.sol`, main): `Approval(address,address,address,uint160,uint48)` and `Permit(address,address,address,uint160,uint48,uint48)`, with owner, token and spender indexed. Topics computed with keccak and re-checked in Rust and TS tests.
+    - Permit2 `0x0000…8BA3` has code on Base Sepolia (chain 84532).
+  - **Simulator (`gorget-sim/src/simulate.rs`):** a new pure `approval_from_log`.
+    - It now also reports Permit2 `Approval`/`Permit` logs (only when emitted by the Permit2 address; token from topic 2) as kind `permit2`.
+    - It marks ERC-721 single approvals with `standard: "erc721"`. Before, the token id was reported like an ERC-20 amount, so a large id could have read as "unlimited".
+    - Malformed approval-shaped logs → `unsupported` → R1 block.
+  - **Server (`rules.rs`, `policy.rs`, `check.rs`):**
+    - **R14** blocks, even for an allowed spender:
+      - ERC-20 amount ≥ 2^255;
+      - Permit2 amount ≥ 2^159 (covers `type(uint160).max`);
+      - `ApprovalForAll(true)`.
+    - Optional policy `maxApprovalUsd` (whole dollars): a priced allowance above it → R14; an unpriced token can't be checked → R14 (fail closed).
+    - R10 now also covers Permit2 allowances, which closes the gap found while planning.
+    - Reports without `standard` are read as ERC-20 (the stricter reading); an unknown standard → malformed → block.
+  - **Behaviour change:** `ApprovalForAll(true)` to an unknown spender now returns R10 **and** R14. The existing unit test was updated. No acceptance scenario used it.
+  - **TS reference (`backend/src/{policy,simulate,rules,check}.ts`):** the same R14, Permit2 and ERC-721 changes.
+  - **Toolchain set up per user, no admin:**
+    - Foundry **1.10.0** Windows binaries in `%USERPROFILE%\.foundry\bin` (official release; SHA-256 equals the release checksum);
+    - `cargo build --release` for the acceptance suite.
+  - **Checks:**
+    - `cargo test --workspace`: server 32, sim 9 (incl. `approvals_from_logs`, `r14_unlimited_approvals`), all green.
+    - TS: `tsc` clean, `rules.test.ts` 16/16.
+    - **Acceptance suite (Rust server, Anvil fork of Base Sepolia): 37/37 green** in 86 s, including the new `R14 · unlimited approvals`:
+      - `approve(attacker, max uint256)` → BLOCK R10+R14, reverts `NotApproved` on-chain;
+      - Permit2 `approve(attacker, max uint160)`, run through the real Permit2 contract on the fork → BLOCK R10+R14, reverts `NotApproved`.
+    - Existing scenarios 9 / hidden-approval (1,000,000 USDC, limited) are unchanged: R10 only.
+
+## Step 41: R13 in the Gorget server: expected-payment (intent) matching (14 Dec 2026)
+- **Status:** PLANNED (covered by the overnight instruction).
+- **What the co-founder asked:** "R13 Off Chain Intent Match (POST /intent webhook and CSV upload; diff simulated balance changes against expected transfers; fail closed)".
+- **Design (decisions made overnight, for the user to review):**
+  - An **intent** is a list of expected transfers `{token, to, amount}` (ETH as token `0x0`) for one Safe, with an expiry (default 24 h, max 7 days) and a free-text reference.
+  - **`POST /intent`** (JSON) and **`POST /intent/csv`** (`text/csv` with `token,to,amount` rows, plus `?safe=&reference=&expiresIn=`).
+    - Both need the header `Authorization: Bearer <INTENT_API_TOKEN>` from the server's `.env`, compared in constant time.
+    - **If no token is configured, both endpoints are off** (fail closed). Without this, anyone could post an intent that matches their own attack.
+  - **Rule R13** (only when the policy has `requireIntent: true`): the simulated outflows of the Safe must **exactly equal** one open intent: the same multiset of (token, recipient, amount), nothing extra, nothing missing.
+    - No intent, an expired one, or any difference → **block**, with the difference listed ("expected 8,000 USDC to 0x…, simulated 8,000 USDC to 0x… + 500 USDC to 0x…").
+    - On approval, the matched intent is used up (single use).
+    - Txs that move nothing (pure config changes) aren't covered by R13; R4/R5/R11 handle those.
+  - Intents are stored on disk (`data/intents.json`) and reloaded at start, so a restart doesn't lose or revive them. Used ones stay listed as used.
+  - **`GET /intents?safe=`** lists open and used intents (no secrets).
+  - The demo policy keeps `requireIntent: false`, so all existing scenarios behave as before. The acceptance suite runs a second server with `requireIntent: true`.
+- **Files:** `gorget-rs/gorget-server/src/{intent.rs (new), rules.rs, policy.rs, check.rs, main.rs}`; acceptance tests; `.env.example` gets `INTENT_API_TOKEN=`.
+  - The TS reference gets the same rule, or is marked "R13: Rust only", whichever is smaller; recorded either way.
+- **Check:**
+  - unit tests: exact match passes, extra recipient / missing / different amount / other token / expired / used intent blocks, CSV parse errors refuse the whole upload, wrong or no token → 401, no token configured → endpoints off;
+  - acceptance: with `requireIntent`, the control payment with a matching intent executes, without one it is blocked R13, and a tampered amount is blocked R13.
+- **Status update:** DONE (14 Dec 2026); full-suite regression result below.
+- **Result:**
+  - **New `gorget-rs/gorget-server/src/intent.rs`:**
+    - strict JSON and CSV parsing: header `token,to,amount`; `ETH` or `0x0` for ether; amounts as positive integers in the smallest unit; one bad line refuses the whole upload and names the line;
+    - simulated outflows of the Safe (ETH sent + ERC-20 sent; an outgoing NFT → R13 block);
+    - exact multiset matching. A block names the closest open intent and the difference ("not expected: …", "expected but missing: …");
+    - an atomic on-disk store (`INTENTS_FILE`, default `data/intents.json`); a corrupt file refuses to start, it is never read as empty;
+    - a constant-time bearer-token check.
+  - **`check.rs`:**
+    - R13 runs after the other rules (only with `requireIntent` and a successful simulation; a tx that moves nothing is not covered).
+    - On a match, the intent is **marked used and saved before** the approval is written, and released if that write fails. A crash can never let one intent approve two txs.
+    - The response gains `"intent": "<id>"`.
+  - **Endpoints (`main.rs`):**
+    - `POST /intent` and `POST /intent/csv?safe=&reference=&expiresInSeconds=` → 201;
+    - `GET /intents` → open, expired and used intents.
+    - Status codes: no `INTENT_API_TOKEN` → 503 (off); wrong or missing token → 401; bad input → 400.
+  - **Config/policy:**
+    - `INTENT_API_TOKEN` is optional, 24–256 printable characters; errors name the setting, never the value.
+    - Policy `requireIntent` (default false; the demo policy is unchanged).
+    - `.env.example` gets `INTENT_API_TOKEN=` and `INTENTS_FILE=`.
+  - **Decisions made overnight (for the user to review):**
+    1. `GET /intents` **also needs the token**: intents reveal payees and amounts.
+    2. The server **refuses to start** with `requireIntent: true` and no token (no intent could ever be posted).
+    3. Expiry default 24 h, allowed 60 s – 7 days; at most 100 transfers per intent.
+    4. **TS reference: "R13: Rust only"** (the smaller option, as planned). The new acceptance file skips itself when `GORGET_SERVER=ts`.
+  - **Checks:**
+    - `cargo test --workspace`: server **38** (5 new in `intent.rs` + 1 config), sim 9, all green.
+    - New **`acceptance/intent.test.ts`: 8/8 green** (Rust server, Anvil fork of Base Sepolia, policy with `requireIntent: true`):
+      - endpoints need the token (401);
+      - a CSV with a bad line is refused whole and nothing is stored;
+      - no intent → R13, and the owners' forced execution reverts `NotApproved`;
+      - a matching intent → allow, executes, intent `used`; the same payment again → R13;
+      - a tampered amount (5,001 vs 5,000) → R13 and the intent stays open;
+      - a CSV intent for a two-payee MultiSend: exact batch (in another order) executes; a batch with an extra payee → R13 "not expected";
+      - used and open intents survive a restart;
+      - without a token: `requireIntent` refuses to start, and with it off the endpoints answer 503.
+    - Added to the suite's `npm test`; `acceptance/data-intent/` is git-ignored.
+    - **Full acceptance regression (Rust server): 45/45 green** in 98 s (37 earlier + 8 intent). The TS reference run earlier in the night: 17/17 (agent, x402 and intent tests skip themselves for TS).
+- **Undo:** revert the files; delete `data/intents.json`.
+
+## Step 42: live tracker on this PC, shown on the Vercel site through ngrok (14 Dec 2026)
+- **Status:** IN PROGRESS (approved 14 Dec 2026). Code done and tested locally; waiting for the user's ngrok sign-in.
+- **Decided by the user (14 Dec 2026):** stop the local 24 h Base run (done: stopped, no scan process left; `data/run-38f-base` holds a partial run and can be deleted). Website stays on Vercel, the Gorget server runs on this PC, the tunnel is **ngrok**, and tracking updates should show on the website live.
+- **Why:** GitHub Actions scans only every 6 hours. A scanner running nonstop on this PC keeps up with both chains (Base: 1 h of chain in about 26 min), so the site can be a few minutes behind the chain instead of hours.
+- **Facts checked (ngrok docs, 14 Dec 2026):**
+  - Free plan: one assigned dev domain that stays the same across restarts; 1 active endpoint; **1 GB outgoing per month**; a free account (sign-up) and an authtoken are needed.
+  - Free endpoints show a browser warning page to visitors with a browser; a client we control skips it with the header `ngrok-skip-browser-warning`.
+  - Some third-party articles mention a 2-hour session cap on the free plan; ngrok's own pages don't. To check in practice (the start script reconnects if needed).
+  - Consequence for the design: **only Vercel's server talks to ngrok**, never visitors' browsers. No warning page for visitors, and small cached JSON keeps well under 1 GB.
+- **Design:**
+  ```
+  Visitor → Vercel site /tracker → Vercel /api/tracker (server side, cache ~30 s)
+                                       │ ngrok-skip-browser-warning + feed token
+                                       ▼
+                          ngrok dev domain → this PC 127.0.0.1:8820 (tracker feed, read-only)
+                                                   ▲
+                                 tracker scanner, nonstop (Base + Ethereum)
+  ```
+  - If the PC is off or the feed fails: the page shows the last snapshot committed by the GitHub Actions backup run, labelled "snapshot from <time>", never fake "live".
+- **Actions:**
+  1. **Scanner follow mode** (`tracker/src/scan.ts --follow`): after catching up, keep scanning new blocks of both chains, a few blocks behind the tip; save the checkpoint and write the public files (same fields and secret check as `publish.ts`) after every chunk. Stops cleanly on Ctrl+C. Rate-limit errors are retried (Step 38f fix).
+  2. **Tracker feed** (`tracker/src/feed.ts`): a tiny read-only HTTP server on **127.0.0.1:8820** only. `GET /stats`, `/incidents`, `/modules`, `/health` (how far behind each chain is). Answers only with the published public fields, and only when the request carries the feed token (`TRACKER_FEED_TOKEN` in the git-ignored `.env`), so strangers can't use up the 1 GB.
+  3. **ngrok:** the user creates a free ngrok account. I install the ngrok agent without admin rights (official download, checksum checked) and the user adds the authtoken (`ngrok config add-authtoken`; stored in ngrok's own config, never in the repo or in chat). One endpoint: the dev domain → `127.0.0.1:8820`.
+  4. **Vercel site:** new `/tracker` page and `/api/tracker` route in `site/`. The route reads the ngrok URL and token from Vercel environment variables (`TRACKER_FEED_URL`, `TRACKER_FEED_TOKEN`, which the user adds in Vercel's settings), caches for about 30 s, and falls back to the committed snapshot. The page shows: incidents (newest first), per-chain stats, Safes with modules, and a "live / snapshot" badge with how far behind the chain it is.
+  5. **Start script** `scripts/start-live.ps1`: starts the scanner (follow mode), the feed and ngrok; keeps Windows awake; restarts any of them if it stops; prints the public status.
+  6. GitHub Actions stays as the backup scanner (every 6 h).
+- **Not in this step:** the Gorget server/treasury demo stays on the existing Dev Tunnel (Step 30). ngrok's free plan allows only one endpoint; moving the demo too would need a small gateway on this PC that serves both behind one address. Can follow as a later step.
+- **Files:** `tracker/src/scan.ts`, new `tracker/src/feed.ts`, `tracker/scripts/publish.ts` (shared code), tests in `tracker/test/`, new `site/app/tracker/`, `site/app/api/tracker/route.ts`, `site/lib/tracker.ts`, nav link, `scripts/start-live.ps1`, `.env.example` (`TRACKER_FEED_TOKEN=`, `TRACKER_FEED_PORT=8820`).
+- **Check:**
+  1. tsc clean and all tracker tests pass (new: follow mode stops at the tip and continues; feed refuses without the token; feed returns only public fields).
+  2. Run locally for at least 1 hour: both chains stay within a few minutes of the tip; no "unknown" Safes from rate limits.
+  3. Through ngrok: without the token → refused; with it → data. Ports other than 8820 aren't reachable. Key scan of every feed response: 0 secrets.
+  4. Site locally (`npm run dev` in `site/`): live badge with the feed on; snapshot badge with the feed off.
+  5. On Vercel (after the user pushes and adds the 2 environment variables): the same two checks on the public site.
+- **Undo:** stop the start script; `ngrok config` remove or uninstall the agent; delete the ngrok account; revert the files; remove the 2 Vercel variables.
+- **Progress (14 Dec 2026):**
+  - **Changes from the plan:**
+    - The live loop is a separate script (`tracker/scripts/live.ts`) that runs the unchanged scanner in rounds (Base 30 windows = 10 min of chain, then Ethereum 1 window), instead of a `--follow` flag inside `scan.ts`. The two chains share the same output files, so they take turns. A fresh start covers only the last hour.
+    - The feed serves one document, `/v1/snapshot` (newest 100 incidents, last 7 days of stats, Safes with modules, notes), plus `/v1/health`. Fields are copied one by one (`buildSnapshot` in `tracker/src/live-core.ts`), so a new scanner field can't leak by accident.
+    - `publish.ts` also writes `feed.json` (the same document), so the GitHub Actions snapshot and the live feed look the same to the site. The site copies it in at build time (`site/scripts/tracker-snapshot.mjs`; output `site/lib/generated/`, git-ignored).
+    - ngrok runs with `--inspect=false`, so its local inspector keeps no copies of requests (which would include the token header).
+    - Rate limit (60/min) counts only requests with the right token, so strangers can't lock the site out.
+  - **ngrok install:** winget's `Ngrok.Ngrok` had no installer for this PC. Downloaded the official zip (`bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip`, the address in ngrok's Windows docs; SHA-256 `C202F101…7029`). Authenticode signature **Valid, "ngrok, Inc."**. Installed per user at `%LOCALAPPDATA%\ngrok\ngrok.exe`, v3.39.14. Not signed in yet.
+  - **Feed token:** 43 random characters generated into `tracker/.env` (git-ignored), never printed.
+  - **Checks so far:**
+    1. Tracker tsc clean; tests **48/48** (6 new: idle/back-off, token check, token strength, snapshot fields, fail closed, secret guard).
+    2. Live loop, round 1 (6 min): Base 30 windows, Ethereum 1 window, published (67 incidents, 972 Safes with modules). Base gains about 5 min of chain per round, so it catches up from 1 h in about an hour. Ethereum stays about 13 min behind by design (64 confirmations).
+    3. Feed (local): no token → 401; wrong token → 401; POST → 405; with token → 200, **11 KB gzipped** (59 KB plain); same ETag → 304; no token or `alch_` in the output; listens on 127.0.0.1 only.
+    4. Site: typecheck and production build OK (`/tracker` and `/api/tracker` dynamic). With the local feed → **LIVE**. Feed unreachable + a snapshot → **SNAPSHOT**. The token is in no page and no file under `.next/static` or `.next/server`.
+  - **Bandwidth estimate:** at most 1 feed call a minute (CDN `s-maxage=60` + a 60 s server cache) × 11 KB ≈ 475 MB a month in the worst case. Unchanged data answers 304, so in practice it's less. Inside ngrok's free 1 GB.
+  - **ngrok signed in** (14 Dec 2026): the user pasted the authtoken in the chat (not as advised). It was stored with `ngrok config add-authtoken` (`%LOCALAPPDATA%\ngrok\ngrok.yml`) and not printed. **To do: the user resets the token in the ngrok dashboard after setup, then runs `add-authtoken` again with the new one.**
+  - **Started with `scripts/start-live.ps1`** (06:05 IST): live loop, feed and ngrok up; the script found the public address and the health check through it passed.
+  - **Public checks (through ngrok):** no token → 401; wrong token → 401; with token → 200, 14 KB gzipped; a path outside the feed (`/../../.env`) → 404; no token or `alch_` in the body.
+  - **Finding:** without `--url`, ngrok gave a temporary address that **contains this PC's public IPv6 address** (`…2405-201-…ngrok-free.app`). Only Vercel's server would see it, but the account's fixed dev domain is better (no IP, same after restarts). Waiting for the user to send the domain from the dashboard (Domains page); it then goes in `tracker/.env` as `NGROK_URL`.
+  - **Fixed domain** (user, 14 Dec 2026): `<your-ngrok-domain>` (the real one is only in `tracker/.env`) → `NGROK_URL` in `tracker/.env`. Restarted with `start-live.ps1` (06:15 IST); the IP-based address is no longer used.
+  - **Public checks on the fixed domain:** no token → 401; wrong token → 401; with token → 200, 13.7 KB gzipped; `/admin` → 404; no token or `alch_` in the body. Base 44 min behind and catching up; Ethereum 13 min (by design).
+  - **Remaining:** commit and push (the user decides which files), 2 Vercel variables (`TRACKER_FEED_URL`, `TRACKER_FEED_TOKEN`), check LIVE on the public site, and the ngrok token reset.
+  - **Decided by the user (14 Dec 2026):** the website lives in a **separate repo, `gorget-site`** (not on this PC). **Option A: no GitHub Actions backup.** When the PC is off, the page says OFFLINE.
+    - Site code changed accordingly:
+      - the snapshot build step was removed (`site/scripts/tracker-snapshot.mjs`, `site/lib/generated/`, the `pre*` npm scripts);
+      - `lib/tracker.ts` now has three states: LIVE / DELAYED / OFFLINE. While offline, a server instance shows data it received in the last 24 h, labelled with its age.
+    - `.github/workflows/tracker.yml` and `publish.ts`'s `feed.json` stay in this repo, unused for now (a later option B).
+  - **Re-checked:** site typecheck and build OK.
+    - Through the real ngrok address → **LIVE** (100 incidents).
+    - Feed unreachable → **OFFLINE**.
+    - Token in no page and in no file under `.next/static`.
+  - **`docs/TRACKER_FOR_WEBSITE.md`** (for the gorget-site maintainer) covers:
+    - the data path and its rules (server-to-server only);
+    - the Vercel variables and the feed API (headers, endpoints, errors, full response with field meanings, rule names);
+    - what the page shows (badges, cards, list, modules, notes);
+    - caching and bandwidth;
+    - which ready-made files to copy, a minimal fetch example, and checks before going public.
+  - **Public check (14 Dec 2026):** the Vercel site (`gorget-2iro.vercel.app`) showed **LIVE** through the feed: about $39.5M scanned in about 8 hours of chain.
+- **Outage (14 Dec 2026, 16:52 IST):**
+  - Windows Defender flagged `%LOCALAPPDATA%\ngrok\ngrok.exe` as "Trojan:Win32/Kepavll!rfn" and quarantined it. This is very likely a false positive: the file is the official zip, Authenticode "ngrok, Inc.", SHA-256 C202F101…7029.
+  - The tunnel closed. `start-live.ps1` could not restart ngrok (file missing), so it stopped the scanner and feed as well. The site showed OFFLINE with no data, because Vercel server instances don't keep `lastGood`.
+  - **Decision (16 Dec 2026):** the user restores ngrok in Windows Security (Protection history → Allow on device) and keeps the same URL.
+  - Before restarting, Claude re-checks that the restored file has the same signature and SHA-256.
+  - **Restored (16 Dec 2026, 09:40 IST):**
+    - The user clicked Restore. The restored file has a valid "ngrok, Inc." signature, v3.39.14. Its hash couldn't be compared, because Defender now blocks reading the original zip.
+    - `start-live.ps1` restarted on the same URL (health ok), and the site is reachable again.
+    - The site shows **DELAYED**, not LIVE:
+      - The PC slept 4 times on 16 Dec (13:47, 15:37, 17:12, 19:04–21:31). Keep-awake doesn't stop sleep that the user starts, or closing the lid.
+      - Base is about 45 h behind after the 2-day gap and isn't catching up (lag 157,757 s → 161,902 s over rounds 28–33). Ethereum is fine (about 13 min, by design).
+    - The 7-day total jumped to about $1.2B. Ethereum shows about $465–489M a day, against about $96M a day for both chains in the earlier 24 h runs. Flagged txs alone moved $290M, the largest $49.9M (USDT, R10) plus several of about $10M (R0+R2+R5, same refundReceiver). Not verified yet.
+  - Follow-ups (some now Steps 43–44): the restart loop should not take down the scanner when only ngrok fails; the tracker feed should carry the real data start time, since the "last 7 days" label is shown before 7 days exist; "at risk" should count each Safe once.
+
+## Step 43: skip the 2-day Base gap so the live tracker is current again (16 Dec 2026)
+- **Status:** DONE (17 Dec 2026), with one new finding below (approved 16 Dec 2026: "yes, skip the base gap and verify the $1.2B").
+- **Why:**
+  - The tracker was off for 2 days (Step 42 outage), so Base is about 45 h behind.
+  - At 10 min of chain per round, about 7 min of work, it would need days to catch up, longer when the PC sleeps. The site stays DELAYED meanwhile.
+  - Ethereum is current and stays untouched.
+- **What:** move the Base checkpoint to just behind the chain tip. The skipped blocks are recorded as a **gap** and shown on the site, never silently.
+- **Actions:**
+  1. Stop `start-live.ps1` (tracker, feed, ngrok), and make sure no scan process is left running.
+  2. Back up `tracker/data/pc-live/{stats,state}.json` to `tracker/data/pc-live/backup-step43/`.
+  3. Set Base `lastBlock` in both files to the tip − 10 confirmations − 3,000 blocks, so the first round scans the last 10 min.
+  4. Append to `stats.chains.base.gaps`: `{ fromBlock, toBlock, fromTime, toTime, reason }`, with times from the real block timestamps (read-only RPC).
+  5. `buildSnapshot` (`tracker/src/live-core.ts`):
+     - passes `gaps` through per chain, with fields picked one by one;
+     - adds one plain-language note per gap ("Base blocks X–Y (time–time) were not scanned: the tracker PC was offline").
+     - The site already shows `notes` under "How this is measured", so no site change is needed.
+  6. Unit test for the gap note; `tsc` and the tracker tests.
+  7. Restart `start-live.ps1`.
+- **Files:** `tracker/src/live-core.ts`, `tracker/test/live.test.ts`, data files in `tracker/data/pc-live/` (git-ignored).
+- **Check:** after one round the site shows LIVE, Base is under about 3 min behind, and the gap note is in the feed's `notes`.
+- **Undo:** stop the tracker, copy the two backups back, revert `live-core.ts`.
+
+- **Result (Step 43):**
+  - Base checkpoint moved from 70,379,001 to 71,274,854 (tip 71,277,864 − 10 − 3,000). Backups are in `tracker/data/pc-live/backup-step43/`.
+  - Gap recorded: blocks 70,379,002–71,274,854, 2026-12-14T16:36:16Z → 2026-12-16T18:22:26Z.
+  - `buildSnapshot` passes `gaps` through per chain and puts a "Not scanned: …" note first. Test added: tracker tests 49/49, `tsc` clean.
+  - **Check passed:** round 1 brought Base to 456 s behind. The public feed shows the gap note.
+  - **New finding:** the tracker is started from inside a Claude session, so it stops when that session ends. It stopped at about 00:26 IST on 17 Dec and was restarted at 06:12, leaving a new Base gap of about 5.8 h. To keep it running, the user starts `scripts\start-live.ps1` in their own PowerShell window.
+
+## Step 44: verify the "$1.2B scanned" figure (16 Dec 2026)
+- **Status:** DONE (17 Dec 2026): mostly real, but about 20% is notional (see Result). The fix is proposed, not started.
+- **Why:**
+  - The 7-day total jumped to about $1.24B, almost all Ethereum (about $465–489M a day). The earlier 24 h test runs found about $96M a day for both chains.
+  - The figure is on the public home page.
+- **Facts so far** (from `state.json` `tokenVolumeUsd`, Ethereum, USD moved per token): USDT 283M, **`0x8b14…caea` 244M**, USDC 199M, WETH 122M, wstETH 78M, **`0xe2e7…c372` 50M**, `0x2387…086a` 24M, `0xcd5f…b7ee` 23M.
+- **Actions (read-only):**
+  1. For each top token: `name`/`symbol`/`decimals`/`totalSupply` on Ethereum (read-only `eth_call`, public RPC) and the price the tracker used (DeFiLlama).
+  2. The largest transactions behind the suspicious tokens: read the receipts and compare the Transfer amounts × price with what the tracker counted.
+  3. Verdict per token: real, or mispriced / miscounted.
+- **Not in this step:** changing the scanner. If something is wrong, the fix is proposed as its own step.
+- **Check:** every token over $20M explained, with the evidence written here.
+- **Result (Step 44)**, from read-only checks (Ethereum public RPC, DeFiLlama):
+  - Top tokens: USDT, USDC, WETH, wstETH ($1,713), weETH ($1,521), aEthUSDT ($0.999), spUSDT (Spark Savings USDT, $1.039). All are real tokens with sane prices.
+  - **ADI** (`0x8b14…caea`, 18 decimals, 1B supply, DeFiLlama $6.95, so a $6.95B notional cap): $244M "moved" came almost entirely from **two single transfers** by Safes: 30M ADI ($208.5M, tx `0x7cd2…f288`) and 5M ADI ($34.8M, tx `0x5b27…930a`). All other ADI senders together moved about $2.4M.
+    - These are real on-chain transfers, but their value is notional: 3.5% of the supply moved in two treasury-style transfers of a thinly traded token.
+  - The largest single item, $49.9M USDT (R10), is a deposit into Spark Savings (spUSDT). Moves into and out of vaults count each time value leaves the Safe, which matches the definition "value leaving Safes" but inflates "volume".
+  - **Verdict:** about $1.0B of the $1.24B is liquid, correctly priced value. About $243M (about 20%) is two notional ADI transfers. The total also covers only about 2.5 days of data (Ethereum since 14 Dec; Base minus the gap), not 7.
+  - **Proposed fix (not started, needs approval):** count a token in the headline only when it is liquid (for example, DeFiLlama `confidence` ≥ 0.9 plus an allowlist of major tokens, or cap any single transfer at 1% of the token's supply). Report the rest separately as "other tokens (notional)".
+
+- **Second skip (17 Dec 2026, approved: "yes, skip the gap"):**
+  - Base blocks 71,283,855–71,392,276 (2026-12-16T18:52:26Z → 2026-12-17T00:53:50Z), reason "tracker stopped when the Claude session that started it ended". Backups in `tracker/data/pc-live/backup-step43b/`.
+  - The skip script (scratchpad `step43-skip.mts`) gained `--bak` and `--reason`.
+  - The tracker now runs in its **own PowerShell window** (`Start-Process`, `-NoExit`), not inside the Claude session.
+
+## Step 45: count only liquid tokens in the headline "scanned" figure (planned 17 Dec 2026)
+- **Status:** DONE (17 Dec 2026; approved: "yes, go ahead with step 45"), with data option (b).
+- **Why:**
+  - Step 44 found that about $243M of the $1.24B came from two treasury transfers of ADI, a thinly traded token, priced at DeFiLlama's $6.95.
+  - DeFiLlama's `confidence` (already required ≥ 0.9) didn't stop it, and neither did the $500M per-transfer cap.
+  - A headline number must be money that could really be sold at that price.
+- **Rule:**
+  1. **Major tokens** (a short list per chain, below) count in full.
+  2. **Any other priced token:** one transfer counts in the headline only up to **$1M**. Anything above is left out of `usdScanned` and added to a new `usdOtherTokens` total, with `otherTokenTransfers` counting them. Nothing disappears silently.
+  3. Unpriced tokens stay at $0, as now.
+  4. The same rule applies to `usd_moved`, `usd_at_risk` and `moduleUsdMoved`, so all figures agree.
+- **Major-token list:** built from the tokens actually seen, not from memory.
+  - Candidates: the tokens that make up 90% of the dollar value on each chain (19 on Ethereum, 16 on Base).
+  - Each one is checked on-chain (`name`/`symbol`/`decimals`, read-only) and against DeFiLlama, and is kept only if it is a stablecoin, ETH or a liquid-staked/wrapped ETH, BTC-wrapped, or a lending/savings receipt for one of these.
+  - The list goes into `tracker/src/config.ts` with each address's symbol, and is recorded here for review.
+- **Files:** `tracker/src/config.ts` (lists), `tracker/src/scan.ts` (the rule in `moved` and at-risk), `tracker/src/live-core.ts` (pass `usdOtherTokens` through, add a note), `tracker/test/rules.test.ts`/`live.test.ts`.
+- **Data:** existing totals were counted under the old rule. Two options for the user:
+  - (a) re-scan the current window (about 2.5 days of Ethereum; slow on free RPCs);
+  - (b) correct the current totals once, from the recorded big transfers. The two ADI transfers are known exactly ($208.5M + $34.8M), so subtract them, add them to `usdOtherTokens`, and note it.
+  - Recommendation: (b), with a note.
+- **Check:**
+  - unit tests: a $5M transfer of a major token counts; a $5M transfer of another token gives $1M in the headline and $4M in other; usd_at_risk follows the same rule;
+  - tracker tests and `tsc` green;
+  - after a live round the feed's `last7Days.usdScanned` drops by about $243M, and `usdOtherTokens` appears.
+- **Undo:** revert the files; restore `tracker/data/pc-live/` from a backup taken before the change.
+- **Result:**
+  - **Major-token lists** in `tracker/src/config.ts`, all taken from the on-chain check of the tokens seen (symbol, name and decimals read on-chain, price from DeFiLlama), none typed from memory:
+    - Ethereum, 18: USDT, USDC, USDS, sUSDe, WETH, stETH, wstETH, eETH, weETH, rsETH, WBTC, aEthUSDT, aEthUSDC, aEthWETH, aEthwstETH, aEthweETH, spUSDT, spwstETH.
+    - Base, 5: USDC, EURC, WETH, cbBTC, sparkUSDC.
+    - Left out on purpose (conservative): ADI, U, apxUSD (trading at $0.895), AUSD, EURCV, LINK, GEN, tokenized stocks (QQQon, IVVon, SPYon, the Base `…c` stocks), SOL on Base, VVV, a Curve LP token, and `0xbb9b…9413`, which has no symbol, a price of 1.4e-14 and a "$15.8B cap" (garbage price).
+  - **Rule:** `headlineUsd()` in `prices.ts`. A major token counts in full; any other token counts at most `OTHER_TOKEN_CAP_USD` = $1M per transfer, or per balance in usd_at_risk. The rest goes to `usdOtherTokens` and `otherTokenTransfers` per day and in `last7Days`, and the feed passes it through. New method note "Liquid tokens only in the totals: …".
+  - **Tests:** new `test/prices.test.ts` (4). Tracker suite 53/53, `tsc` clean.
+  - **One-time correction:** tx `0x7cd2…f288` moved 30,000,000 ADI and `0x5b27…930a` moved 5,000,000 ADI, both on 14 Dec, at $6.9442. $207.3M + $33.7M moved from `usdScanned` to `usdOtherTokens`. Ethereum 14 Dec is now $249M (was $490M). Backups in `tracker/data/pc-live/backup-step45/`.
+    - Small approximation: the price is today's, not the one at scan time (difference < 0.5%).
+    - Other non-major transfers over $1M counted before the change (for example GEN about $10.5M, `0xbb9b…` about $5.5M) were not corrected; they leave the 7-day window by 21 Dec.
+  - **Check passed:** live feed `last7Days.usdScanned` $1.213B, `usdOtherTokens` $241.0M (2 transfers), and the note is present.
+    - The headline is not about $1.0B as expected, because a full extra day of Ethereum came in after Step 44 (16 Dec: $468M, 17 Dec so far: $63M).
+    - Ethereum's major-token flow is a steady about $465M a day (15 and 16 Dec), so the $96M a day from the single earlier 24 h sample was low.
+  - **Seen, not changed:** usd_at_risk is now $542M. 16 Dec Ethereum alone is $368M, and $223M of it is one Safe (`0xc730…fe1d`, one R0+R2 incident). That is a real single Safe's holdings, not double counting. The open follow-up remains "count each Safe once".
+
+## Step 46: Telegram alerts for the Safe tracker (planned 22 Dec 2026)
+- **Status:** DONE (live-tested 22 Dec 2026). The bot is @gorget_alertBot; the token is in `tracker/.env` (git-ignored). Live test: the user subscribed through a Start link, the bot saved the row, and a test incident was sent (Telegram accepted it). It isn't running permanently yet; that is Steps 47–51 (Railway). The token was pasted in chat once; get a new one with @BotFather `/revoke` when moving to Railway.
+- **What:** people subscribe to alerts for their own Safe. On the marketing site (`/alerts`) they enter the chain and Safe address, click "Open Telegram", and press **Start** in the Gorget bot. From then on, whenever the live tracker flags a transaction on that Safe, the bot sends them a Telegram message.
+- **Why:** the tracker already finds risky transactions on real Safes; owners only learn about them if they visit the site. Alerts bring the finding to the owner.
+- **Decisions (user, 22 Dec 2026):** tracker incidents only; sign-up through the website form + bot link; Safe wallet address; **mapping key = Telegram chat ID, no phone number** (a bot can't message a phone number; it can only message people who pressed Start, by chat ID).
+- **Cost:** free. Telegram Bot API is free; the bot runs on the same PC as the live tracker; the site stays on Vercel's free plan.
+- **Actions:**
+  1. `tracker/src/scan.ts`: incidents in the live (private) files get `safeFull` (the full address). `publish.ts` already copies public fields only, so it never reaches the website. Test added.
+  2. `tracker/src/alerts-core.ts` (pure, tested): parse the Start value `b_<40 hex>` / `e_<40 hex>`, subscription table `chat_id → (chain, safe)` (max 5 per chat), match new incidents, format messages, first run marks existing incidents as seen.
+  3. `tracker/scripts/alerts.ts`: the bot. Long polling (`getUpdates`), commands `/start`, `/list`, `/stop <addr>`, `/stopall`, `/help`; checks `data/pc-live/incidents.json` every 30 s; sends at most 1 msg/s per chat; removes subscriptions of people who blocked the bot (403). State in `tracker/data/alerts/` (git-ignored). Token `TELEGRAM_BOT_TOKEN` in `tracker/.env`, never logged.
+  4. `scripts/start-live.ps1`: the bot becomes a 4th process (only when the token is set), restarted like the others.
+  5. `site/app/alerts/`: the sign-up page; links from the nav, `/check` and `/tracker`. Bot username from `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`.
+  6. README / `.env.example`: new variables.
+- **Files:** `tracker/src/scan.ts`, `tracker/src/alerts-core.ts`, `tracker/scripts/alerts.ts`, `tracker/test/alerts.test.ts`, `scripts/start-live.ps1`, `site/app/alerts/*`, `site/app/ui/Nav.tsx`, `site/app/check/*`, `site/app/tracker/*`, `tracker/README.md`, `.env.example`.
+- **Check:** tracker tests + `tsc` green; `site` builds; live: subscribe via the page, receive confirmation, a test incident gives exactly one alert, `/list` and `/stop` work; `start-live.ps1` starts and restarts the bot.
+- **Undo:** revert the files; delete `tracker/data/alerts/`; revoke the bot token in @BotFather (`/revoke`).
+- **Limits:** alerts only while the PC runs `start-live.ps1`; as late as the tracker (minutes); coverage < 100%; anyone can subscribe to any Safe (public data).
+- **Needs from the user:** create the bot in @BotFather and put the token in `tracker/.env`, the username in Vercel.
+- **Result (22 Dec 2026):**
+  - Tracker tests 62/62 (9 new in `tracker/test/alerts.test.ts`, including one that runs `publish.ts` and confirms `safeFull` is dropped); `tsc` clean; `site` builds (`/alerts` is a dynamic page).
+  - End-to-end check of `scripts/alerts.ts` against a fake Telegram server on 127.0.0.1 (11/11): the Start link subscribes; a pasted address asks Base/Ethereum and the button subscribes; `/list` works; the old incident isn't sent; new incidents reach only the chats watching that Safe on that chain, once each; a chat that blocked the bot (403) is removed; the outbox ends empty; the token is never printed.
+  - Test-only settings: `TELEGRAM_API_BASE` (only `http://127.0.0.1:<port>` is accepted, so the token can only go to Telegram) and `ALERTS_CHECK_MS`.
+  - Without a token the bot refuses to start, and `start-live.ps1` prints "Telegram alerts off" and runs the other three as before.
+  - **Note:** incidents found before this change have no `safeFull` and never trigger alerts. The running live tracker must be restarted to pick up the `scan.ts` change.
+
+## Step 46b: "✓ Subscribed" confirmation on the website (approved 23 Dec 2026)
+- **Status:** DONE (26 Dec 2026). The user saw "✓ Subscribed" on the page after pressing Start.
+- **What:** after the visitor clicks "Open Telegram" and presses Start, the `/alerts` page shows "✓ Subscribed" by itself.
+- **When the address is saved (user's question):** only when the visitor presses Start, by the bot, together with the Telegram chat ID, as one row. The website saves nothing; until Start the address exists only in the link in the browser. No Start → nothing saved.
+- **Why:** visitors otherwise have to switch back and forth to know whether sign-up worked.
+- **Actions:**
+  1. Website: the form adds a random one-time code (16 letters/digits, made in the browser) to the link: `start=b_<40 hex>_<code>` (59 characters, within Telegram's 64). The page shows "Waiting for you to press Start…" and asks every 4 s, for at most 15 min.
+  2. Bot: Start with a code saves the subscription as before and also records `code → (chain, safe, result, time)` for 30 min. The old link form without a code still works.
+  3. Feed (`tracker/scripts/feed.ts`, token-protected, read-only): `GET /v1/alerts/status?code=…` → `{ found, status, chain, safe (short) }`. Never the chat ID. Own rate limit (600/min) so polling can't lock out the tracker page.
+  4. Site: `GET /api/alerts/status?code=…` validates the code and asks the feed (server-side; the feed token never reaches the browser). If the PC is off, the page says it couldn't confirm and that the bot's reply in Telegram is the confirmation.
+- **Files:** `tracker/src/alerts-core.ts`, `tracker/scripts/alerts.ts`, `tracker/scripts/feed.ts`, `tracker/test/alerts.test.ts`, `site/lib/tracker.ts` (export the feed config), `site/lib/alerts.ts`, `site/app/api/alerts/status/route.ts`, `site/app/alerts/AlertsForm.tsx`.
+- **Safety:** the code is random (about 95 bits), so it can't be guessed; the website only reads; the chat ID never leaves the PC.
+- **Check:** tracker tests + `tsc`; site build; live: site on this PC + bot + feed, subscribe through the page, press Start, see "✓ Subscribed".
+- **Undo:** revert the files.
+- **Result (26 Dec 2026):**
+  - Tracker tests 65/65 (3 new: the code in the Start link, confirmations that are single-use and expire after 30 min, and the real feed answering `/v1/alerts/status` with the token, without the chat ID); `tsc` clean; site builds.
+  - **First live try failed, and why:** the 22 Dec test bot was still running. Stopping its task had stopped only the `npx` launcher, not the bot itself. Two bots then shared Telegram's messages; the old one (code from before 46b) received the Start and didn't recognize the link with a code. The page kept waiting (184 checks, no "yes"). The old bot was stopped by process ID.
+  - **Second live try passed:** the user subscribed `0x7e57…0002` on Base through http://localhost:3000/alerts; the bot saved the row and the confirmation (`added`); the page showed "✓ Subscribed". Test state was in the scratchpad; the real `tracker/data/alerts/` is untouched.
+  - Test programs (bot, feed, site dev server) stopped as whole process trees. An `AGENTS.md` that `next dev` generated in `site/` was removed.
+  - **Lesson for Step 48 (Railway):** only one copy of the bot may run. The bot should detect a second copy (Telegram answers `getUpdates` with 409) and log a loud error, and the start script must stop the whole process group.
+
+## Step 47: the Telegram bot's storage moves to SQLite (approved 26 Dec 2026)
+- **Status:** DONE (26 Dec 2026). The user subscribed through the page ("✓ Subscribed"); after a bot restart, `/list` still showed the Safe.
+- **What:** the bot keeps its data in `tracker/data/alerts/alerts.db` (SQLite, built into Node; no package, no cost) instead of `state.json`. Tables: `subscriptions` (chat_id, chain, safe, created_at; index on chain+safe), `seen_incidents`, `outbox`, `confirmations`, `meta`.
+- **Why:** each change is saved on its own and survives a crash or power cut (no whole-file rewrite); the feed can read while the bot writes (WAL mode); it is what Railway will use (Step 48+).
+- **Actions:**
+  1. New `tracker/src/alerts-db.ts`: the same behaviour as the tested state functions, on SQLite. The pure parts (parsing links, formatting messages, send outcomes) stay in `alerts-core.ts`.
+  2. `scripts/alerts.ts` uses the database. On first start, an existing `state.json` is imported once and left in place (renamed to `state.json.imported`).
+  3. `scripts/feed.ts` reads confirmations from the database.
+  4. Lessons from 46b: the bot logs a loud error when Telegram reports a second running copy (409), and stops cleanly on Ctrl+C / SIGTERM (aborts the open Telegram request, closes the database).
+  5. Tests move to an in-memory database; the fake-Telegram rehearsal runs again.
+- **Files:** `tracker/src/alerts-core.ts`, `tracker/src/alerts-db.ts` (new), `tracker/scripts/alerts.ts`, `tracker/scripts/feed.ts`, `tracker/test/alerts.test.ts`, `tracker/README.md`, `tracker/package.json` (Node ≥ 22.13 for `node:sqlite`).
+- **Check:** tracker tests + `tsc`; fake-Telegram rehearsal; live with the user: subscribe on the page → "✓ Subscribed" → restart the bot → `/list` still shows the Safe.
+- **Undo:** revert the files; `state.json.imported` can be renamed back to `state.json`.
+- **Result (26 Dec 2026):**
+  - New `tracker/src/alerts-db.ts` (`AlertsDb`): WAL mode, `busy_timeout` 5 s, each change in its own transaction. The file-based state functions were removed from `alerts-core.ts`, so there is one implementation; `loadState` stays only for the one-time import.
+  - Tracker tests 68/68 (in-memory database; new: outbox order/tries/delete, data survives close and reopen, import of a Step 46 `state.json`; the feed test now reads a database the "bot" holds open). `tsc` clean. `package.json` engines: Node ≥ 22.13 (this PC: Node 26.15, SQLite 3.54.1).
+  - Fake-Telegram rehearsal 11/11 on the database. Extra check 3/3: an old `state.json` is imported (renamed to `state.json.imported`), and a second running copy (Telegram 409) is logged as "ANOTHER COPY OF THIS BOT IS RUNNING".
+  - Live with the user (test database in the scratchpad): subscribed `0x7e57…0003` on Base → "✓ Subscribed" → bot stopped and restarted → startup showed "1 subscription(s)", no "first run" (the 12,367 old incidents stayed seen) → `/list` showed the Safe.
+  - **Not tested here:** the clean stop on SIGTERM (Windows can't send it); to test on Linux in Step 48.
+  - Test programs stopped as whole process trees; `next dev` generated `site/AGENTS.md` again and it was removed again (Step 48 or later: consider `agentRules: false` in `next.config`).
+
+## Step 48: make the tracker ready for Railway (approved 26 Dec 2026)
+- **Status:** DONE (26 Dec 2026), except the graceful Linux stop, which is to be tested on Railway in Step 50.
+- **What:** one Node start program that runs the tracker, feed and Telegram bot together on Railway (or anywhere), with all data in one folder (the Railway volume).
+- **Why:** Railway runs one service with one start command; a volume attaches to one service only, so the three programs must share it. `start-live.ps1` is Windows-only and uses ngrok.
+- **Actions:**
+  1. `tracker/scripts/run-all.ts`: starts `live.ts`, `feed.ts` (if `TRACKER_FEED_TOKEN` is set) and `alerts.ts` (if `TELEGRAM_BOT_TOKEN` is set); restarts a crashed one with a growing pause (10 s … 5 min); on SIGTERM/SIGINT passes the stop to all three, waits up to 20 s, then forces. `--public` makes the feed listen on all addresses (for Railway).
+  2. `DATA_DIR` (default `tracker/data`; Railway `/data`): `pc-live/`, `pc-published/`, `alerts/` under it, the same layout as on the PC, so PC data could be copied over.
+  3. `feed.ts`: address from `FEED_HOST` (default 127.0.0.1, unchanged on the PC); port from `TRACKER_FEED_PORT`, else Railway's `PORT`, else 8820; new `GET /healthz` → `{"ok":true}` without a token and without any data.
+  4. `package.json`: `start` and `start:railway` scripts; `tsx` moves to dependencies (Railway may skip dev dependencies).
+  5. `tracker/railway.json`: start command, health check `/healthz`, restart on failure. (Field names to be checked against Railway's docs in Step 50.)
+- **Files:** `tracker/scripts/run-all.ts` (new), `tracker/scripts/feed.ts`, `tracker/package.json`, `tracker/railway.json` (new), `tracker/README.md`, `.env.example`.
+- **Check:** tracker tests + `tsc`; run-all locally with a test `DATA_DIR`: all three start; a killed one is restarted; stopping run-all stops all three; `/healthz` answers without a token, `/v1/snapshot` still needs it. Linux SIGTERM: WSL if available, otherwise on Railway in Step 50.
+- **Undo:** revert the files; delete `run-all.ts` and `railway.json`.
+- **Result (26 Dec 2026):**
+  - Tracker tests 68/68, `tsc` clean.
+  - Local run with a test `DATA_DIR`: live, feed and alerts all started under run-all with prefixed logs; the scanner began reading Base (read-only); the bot started on a fresh `alerts.db` in the data folder.
+  - Feed: `/healthz` → 200 `{"ok":true}` without a token; `/v1/health` and `/v1/snapshot` without a token → 401.
+  - Restart: killing the feed → "feed stopped (exit 1); restarting in 10s" → started again, `/healthz` 200.
+  - Railway mode: `FEED_HOST=0.0.0.0` + `PORT=8831` → listening on `0.0.0.0:8831`.
+  - **Change during the step:** the start command calls `node --import tsx scripts/run-all.ts` directly instead of `npm run …`, so Railway's SIGTERM reaches run-all without passing through npm and a shell. `tsx` moved to dependencies (the lock file shows it as non-dev).
+  - **Not tested here:** the graceful SIGTERM stop (this PC has no WSL or Docker; Windows can only force-stop). To check on Railway in Step 50: a redeploy should log "SIGTERM received … all stopped".
+  - **For Step 50:** check the `railway.json` field names against Railway's current docs, and where Railway looks for the file when the service's root directory is `tracker/`.
+  - Test run stopped as a whole process tree; ports 8820/8831 free.
+
+## Step 49: put the code on GitHub, branch `railway-tracker` (approved 26 Dec 2026)
+- **Status:** IN PROGRESS.
+- **What:** commit all uncommitted work (Steps 40–48, about 50 files, plus the Gorget logo image) and push it to a new branch `railway-tracker` of the **public** repo github.com/Abishek129/gorget-website.
+- **Why:** Railway deploys from GitHub (Step 50). A branch instead of `main`, so the live website (Vercel) doesn't change until Step 51.
+- **Decisions (user, 26 Dec 2026):** the repo is public; commit everything, including "WhatsApp Image 2026-12-01 at 2.56.37 PM.jpeg" (checked: the Gorget logo); push to a branch.
+- **Actions:**
+  1. Replace the ngrok address in `docs/TRACKER_FOR_WEBSITE.md` and `STEPS.md` with `https://<your-ngrok-domain>` (token-protected, but a public address invites traffic against ngrok's free 1 GB).
+  2. Scan again for secrets (real values from the `.env` files, Telegram/Alchemy key patterns, private keys); confirm `.env` files and `tracker/data/{pc-live,alerts}` are ignored.
+  3. Tracker tests + `tsc`; `site` build.
+  4. `git checkout -b railway-tracker`, commit, `git push -u origin railway-tracker`.
+- **Check:** the scan has no real secrets; the branch appears on GitHub; `main` unchanged.
+- **Undo:** delete the branch (`git push origin --delete railway-tracker`). Anything pushed to a public repo should be treated as seen, so the scan comes first.

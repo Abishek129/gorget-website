@@ -6,10 +6,11 @@
 //   GET  /api/state                treasury, agent wallet, limits, Gorget health, banners, low-funds warnings
 //   GET  /api/activity             last 20 runs
 //   GET  /api/ready                walkthrough pre-flight (chains, Gorget, funds), read-only
+//   POST /api/speed                Gorget's decision time, measured live: 20 decisions on the private copy (Step 32)
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { formatEther, parseAbi, type Address } from "viem";
 import { get } from "../lib/server.js";
-import { SCENARIOS, type RunResult, type Step } from "./scenarios.js";
+import { SCENARIOS, measureSpeed, type RunResult, type Step } from "./scenarios.js";
 import type { Target } from "./targets.js";
 
 const RATE_LIMIT_MS = 5_000;
@@ -66,7 +67,8 @@ export async function startRunner(o: {
     if (starting(o.publicT)) return onFork(s, "Gorget still starting");
     if (publicUsage().full) return onFork(s, "public demo limit reached");
     let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`no answer within ${FALLBACK_AFTER_MS / 1000} s`)), FALLBACK_AFTER_MS); });
+    const limit = s.fallbackAfterMs ?? FALLBACK_AFTER_MS;
+    const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`no answer within ${limit / 1000} s`)), limit); });
     let why: string;
     try {
       const r = await Promise.race([runOn("public", s), timeout]);
@@ -198,9 +200,10 @@ export async function startRunner(o: {
       if (req.method === "GET" && url.pathname === "/api/state") return send(200, await state());
       if (req.method === "GET" && url.pathname === "/api/ready") return send(200, await ready());
       const m = url.pathname.match(/^\/api\/scenarios\/([a-z0-9-]{1,40})\/run$/);
-      if (req.method === "POST" && m) {
-        const id = m[1]!;
-        if (!SCENARIOS.some((s) => s.id === id)) return send(404, { error: "unknown scenario" });
+      const speed = req.method === "POST" && url.pathname === "/api/speed";
+      if ((req.method === "POST" && m) || speed) {
+        const id = m?.[1] ?? "";
+        if (!speed && !SCENARIOS.some((s) => s.id === id)) return send(404, { error: "unknown scenario" });
         // Behind the website's own proxy (same machine) every request comes from localhost: then use the visitor
         // address the proxy forwards. A forwarded header from anywhere else is ignored (it could be forged).
         const peer = req.socket.remoteAddress ?? "?";
@@ -210,6 +213,8 @@ export async function startRunner(o: {
         const now = Date.now();
         if (now - (lastRun.get(ip) ?? 0) < rateLimitMs) return send(429, { error: "Please wait a few seconds between runs." });
         lastRun.set(ip, now);
+        // Private copy only (nothing on the real chain, no caps used); queued like the private-copy cards.
+        if (speed) return send(200, await enqueue("local", async () => { await o.localT.reset?.(); return measureSpeed(o.localT, 20); }));
         const s = SCENARIOS.find((x) => x.id === id)!;
         if (s.where === "public" && !s.fallback && publicUsage().full) return send(503, { error: PUBLIC_CAP_MSG });
         return send(200, await run(id));

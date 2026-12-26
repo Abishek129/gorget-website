@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { encodeFunctionData, zeroAddress, type Address, type Hex } from "viem";
+import { encodeFunctionData, maxUint256, parseAbi, zeroAddress, type Address, type Hex } from "viem";
 import { startNet, erc20Abi, MULTISEND_CALL_ONLY, SAFE_L2, type Net } from "./lib/localnet.js";
 import { guardAbi, safeAbi, type SafeTx } from "./lib/owners.js";
 import { startServer, get, post, type Server } from "./lib/server.js";
@@ -149,6 +149,17 @@ describe("Gorget acceptance (spec section 8)", () => {
     await blockAndRevert("9", "approve(attacker, 1M) directly", await txOf(net.usdc, approve(net.who.attacker, USDC(1_000_000n))), ["R10"]);
     const hidden = multiSend([msEntry(net.usdc, 0n, pay(net.who.designer, USDC(100n))), msEntry(net.usdc, 0n, approve(net.who.attacker, USDC(1_000_000n)))]);
     await blockAndRevert("9", "approve hidden in MultiSend", await txOf(MULTISEND_CALL_ONLY, hidden, 1), ["R10"]);
+  });
+
+  test("R14 · unlimited approvals (Step 40)", async () => {
+    await fresh();
+    await blockAndRevert("R14", "approve(attacker, max uint256)", await txOf(net.usdc, approve(net.who.attacker, maxUint256)), ["R10", "R14"]);
+    // Permit2 (Uniswap; 0x0000…8BA3, live on Base Sepolia): the Safe sets an allowance inside Permit2. No token log, only
+    // Permit2's own Approval event, so this checks the simulator reads it.
+    const PERMIT2: Address = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
+    const p2 = encodeFunctionData({ abi: parseAbi(["function approve(address token, address spender, uint160 amount, uint48 expiration)"]),
+      args: [net.usdc, net.who.attacker, (1n << 160n) - 1n, 2_000_000_000] });
+    await blockAndRevert("R14", "Permit2 approve(attacker, max uint160)", await txOf(PERMIT2, p2), ["R10", "R14"]);
   });
 
   test("A3 · scheduleRemoval hidden in MultiSend", async () => {

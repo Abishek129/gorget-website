@@ -33,6 +33,12 @@ struct PolicyFile {
     /// Public-demo rule R12: ETH may leave the Safe only as the tx's own top-level value in a plain CALL.
     #[serde(default)]
     eth_direct_payments_only: bool,
+    /// Step 40, R14: optional cap (whole dollars) on any priced allowance the Safe grants.
+    #[serde(default)]
+    max_approval_usd: Option<serde_json::Number>,
+    /// Step 41, R13: a tx that moves value out must exactly match an open payment intent.
+    #[serde(default)]
+    require_intent: bool,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +109,8 @@ pub struct Policy {
     pub approval_ttl_seconds: u64,
     pub agent: Option<AgentPolicy>,
     pub eth_direct_payments_only: bool,
+    pub max_approval_micro_usd: Option<U256>,
+    pub require_intent: bool,
 }
 
 /// A whole number in [min, max]; refuses fractions ("whole dollars only").
@@ -205,6 +213,8 @@ pub fn parse_policy(raw: &str) -> Result<Policy, String> {
         approval_ttl_seconds: whole(&p.approval_ttl_seconds, "approvalTtlSeconds", 10, 3600)?,
         agent,
         eth_direct_payments_only: p.eth_direct_payments_only,
+        require_intent: p.require_intent,
+        max_approval_micro_usd: match &p.max_approval_usd { Some(n) => Some(usd(n, "maxApprovalUsd", 0)?), None => None },
     })
 }
 

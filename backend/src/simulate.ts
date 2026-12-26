@@ -27,7 +27,12 @@ export const TOPIC = {
   ApprovalForAll: "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31",
   ExecutionSuccess: "0x442e715f626346e8c54381002da614f62bee8d27386535b2521ec8540898556e",
   ExecutionFailure: "0x23428b18acfb3ea64b08dc0c1d296ea9c09702c09083ca5272e64d115b687d23",
+  // Step 40: Permit2 (Uniswap/permit2 IAllowanceTransfer.sol); owner, token, spender indexed.
+  Permit2Approval: "0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b",
+  Permit2Permit: "0xc6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec",
 } as const;
+/** Permit2 (Uniswap/permit2 test/utils/DeployPermit2.sol; code checked on Base Sepolia, 14 Dec 2026). */
+export const PERMIT2: Address = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 
 const safeAbi = parseAbi([
   "function execTransaction(address to,uint256 value,bytes data,uint8 operation,uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,address gasToken,address refundReceiver,bytes signatures) payable returns (bool)",
@@ -45,7 +50,9 @@ const revertAbi = [...guardAbi, ...parseAbi(["error Error(string)", "error Panic
 export type EthMove = { from: Address; to: Address; value: bigint; callType: string };
 export type TokenTransfer = { token: Address; from: Address; to: Address; value: bigint; standard: "erc20" | "erc721" };
 export type TokenApproval =
-  | { kind: "approval"; token: Address; owner: Address; spender: Address; value: bigint }
+  // standard: "erc721" = one NFT (value = token id); absent = ERC-20 (Step 40)
+  | { kind: "approval"; token: Address; owner: Address; spender: Address; value: bigint; standard?: "erc20" | "erc721" }
+  | { kind: "permit2"; token: Address; owner: Address; spender: Address; value: bigint }
   | { kind: "approvalForAll"; token: Address; owner: Address; spender: Address; approved: boolean };
 export type StorageChange = { address: Address; slot: Hex; before: Hex; after: Hex; label: string | null };
 export type Timings = Record<string, number>;
@@ -277,12 +284,20 @@ export class Simulator {
         } else if (t0 === TOPIC.Approval) {
           const owner = addrTopic(t1);
           if (owner !== safe) continue;
-          const value = log.topics.length === 4 ? BigInt(t3!) : log.topics.length === 3 ? BigInt(log.data) : -1n;
-          if (value < 0n) unsupported.push(`unrecognised Approval log from ${token}`);
-          else approvals.push({ kind: "approval", token, owner, spender: addrTopic(t2), value });
+          if (log.topics.length === 4) approvals.push({ kind: "approval", standard: "erc721", token, owner, spender: addrTopic(t2), value: BigInt(t3!) });
+          else if (log.topics.length === 3 && log.data.length === 66) approvals.push({ kind: "approval", standard: "erc20", token, owner, spender: addrTopic(t2), value: BigInt(log.data) });
+          else unsupported.push(`unrecognised Approval log from ${token}`);
         } else if (t0 === TOPIC.ApprovalForAll) {
           const owner = addrTopic(t1);
-          if (owner === safe) approvals.push({ kind: "approvalForAll", token, owner, spender: addrTopic(t2), approved: BigInt(log.data) !== 0n });
+          if (owner !== safe) continue;
+          if (log.topics.length === 3 && log.data.length === 66) approvals.push({ kind: "approvalForAll", token, owner, spender: addrTopic(t2), approved: BigInt(log.data) !== 0n });
+          else unsupported.push(`unrecognised ApprovalForAll log from ${token}`);
+        } else if (token === PERMIT2 && (t0 === TOPIC.Permit2Approval || t0 === TOPIC.Permit2Permit)) {
+          const owner = addrTopic(t1);
+          if (owner !== safe) continue;
+          const len = t0 === TOPIC.Permit2Approval ? 2 + 128 : 2 + 192;
+          if (log.topics.length === 4 && log.data.length === len) approvals.push({ kind: "permit2", token: addrTopic(t2), owner, spender: addrTopic(t3), value: BigInt(log.data.slice(0, 66)) });
+          else unsupported.push("unrecognised Permit2 approval log");
         } else if (token === safe && t0 === TOPIC.ExecutionSuccess && t1 === h) {
           executed = true;
         } else if (token === safe && t0 === TOPIC.ExecutionFailure && t1 === h) {

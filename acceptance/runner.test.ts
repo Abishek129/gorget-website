@@ -131,10 +131,45 @@ describe("demo runner", () => {
     assert.match(r.verdict, /^key alone: rejected on-chain \(.*invalid signature\); Gorget: refused/);
   });
 
+  test("treasury walkthrough: without Gorget the Safe is really drained; with Gorget nothing moves", async () => {
+    // Step 31. Without Gorget (private fork): guard removed via the timelocked exit, the Bybit tx executes, the attacker sweeps.
+    let r = await run("wt-bybit-unguarded");
+    assert.equal(r.network, "local fork");
+    const note = (label: string) => r.steps.find((x: any) => x.label === label)?.note ?? "";
+    assert.match(note("The Safe's slot 0 now points to the attacker's contract"), /slot 0 = DrainImpl/);
+    assert.match(note("Attacker took"), /^1,000,000 USDC \+ 10 ETH/);
+    assert.match(note("Safe left with"), /^0 USDC \+ 0 ETH/);
+    assert.match(r.verdict, /^without Gorget: Safe drained \(1,000,000 USDC \+ 10 ETH taken\)$/);
+    // With Gorget: the same transaction is blocked, refused on-chain when forced, and the Safe keeps its money.
+    r = await run("wt-bybit-gorget");
+    assert.equal(rules(r.steps[0]), "R2+R3"); assert.equal(r.steps[0].onchain.reason, "NotApproved");
+    assert.match(r.steps[1].note, /^unchanged: /);
+    r = await run("wt-hidden-approval");
+    assert.equal(rules(r.steps[0]), "R10"); assert.equal(r.steps[0].onchain.reason, "NotApproved");
+    assert.equal(r.steps[1].label, "Attacker can spend"); assert.match(r.steps[1].note, /^0 USDC/);
+    r = await run("wt-normal-payment");
+    assert.equal(r.steps[0].decision, "allow"); assert.equal(r.steps[0].onchain.status, "success");
+    assert.equal(r.steps[1].label, "Designer received"); assert.match(r.steps[1].note, /^100 USDC/);
+    r = await run("wt-gorget-down");
+    assert.match(r.verdict, /^Gorget unreachable → payment refused on-chain/);
+    assert.match(r.steps.at(-1).note, /^0 USDC/);
+  });
+
+  test("live speed measurement: 20 real decisions on the private copy, rate-limited like a run", async () => {
+    // Step 32: numbers come from Gorget's own latencyMs.decision, never from the page.
+    await new Promise((r) => setTimeout(r, RATE_MS + 50));
+    const r = await call("POST", "/api/speed");
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.n, 20);
+    assert.equal(r.body.network, "local fork");
+    assert.ok(r.body.medianMs > 0 && r.body.p95Ms >= r.body.medianMs && r.body.maxMs >= r.body.p95Ms);
+    assert.equal((await call("POST", "/api/speed")).status, 429, "same per-visitor limit as runs");
+  });
+
   test("walkthrough cards are in their own group (not on the main demo page)", async () => {
     const r = await call("GET", "/api/scenarios");
     const wt = r.body.filter((s: any) => s.id.startsWith("wt-") || s.id === "agent-stolen-key");
-    assert.equal(wt.length, 3);
+    assert.equal(wt.length, 8);
     assert.ok(wt.every((s: any) => s.group === "walkthrough"));
   });
 

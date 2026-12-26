@@ -5,6 +5,7 @@ use crate::agent::{AgentCosigner, CosignError};
 use crate::approve::Approver;
 use crate::config::Config;
 use crate::eth::{self, checksum, R, BASE_SEPOLIA_CHAIN_ID};
+use crate::intent::{self, IntentStore};
 use crate::ledger::{Ledger, CATCHING_UP, CHUNKS_PER_TURN};
 use crate::policy::{fmt_usd, parse_policy, Policy};
 use crate::rules::{evaluate, Reason, RuleInput};
@@ -29,6 +30,18 @@ const TOPIC_REMOVAL_SCHEDULED: &str = "0x5662d3beac6b3937ba85cc2a584e95966ebcfd3
 
 pub struct BadRequest(pub String);
 
+/// Step 41: results of the intent endpoints.
+pub enum IntentError {
+    Off,          // no INTENT_API_TOKEN configured → 503
+    Unauthorized, // missing or wrong bearer token → 401
+    Bad(String),  // invalid input → 400
+    Failed(String), // could not save → 500
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 pub struct Gorget {
     cfg: Config,
     policy: Policy,
@@ -39,6 +52,7 @@ pub struct Gorget {
     removal_alerts: Vec<Value>,
     watch_from: u64,
     agent: Option<AgentCosigner>,
+    intents: IntentStore,
 }
 
 fn ms(a: Instant, b: Instant) -> f64 {
@@ -176,6 +190,10 @@ impl Gorget {
         }
         ledger.init(&rpc)?;
         let watch_from = eth::block_number(&rpc)?;
+        if policy.require_intent && cfg.intent_api_token.is_none() {
+            return Err("policy requireIntent = true needs INTENT_API_TOKEN (otherwise no intent could ever be posted)".into());
+        }
+        let intents = IntentStore::load(&cfg.intents_file)?;
         let sim = Simulator::new(&cfg.real_rpc_url, cfg.guard);
         let agent = match (&cfg.agent_wallet, &cfg.cosigner_key) {
             (Some(wallet), Some(key)) => {
@@ -185,7 +203,7 @@ impl Gorget {
             }
             _ => None,
         };
-        Ok(Gorget { cfg, policy, rpc, sim, ledger, approver, removal_alerts: vec![], watch_from, agent })
+        Ok(Gorget { cfg, policy, rpc, sim, ledger, approver, removal_alerts: vec![], watch_from, agent, intents })
     }
 
     fn agent_wallet(&self) -> Option<Address> {
@@ -297,14 +315,23 @@ impl Gorget {
         let h = safe_tx_hash(safe, &tx);
         let t1 = Instant::now();
 
-        let real_nonce = eth::storage(&self.rpc, safe, U256::from(SLOT_NONCE)).ok();
-        // Step 28: bounded, so a long gap never holds the lock for minutes; still behind → R8/R9 block (fail closed).
-        let mut ledger_error: Option<String> = None;
-        let ledger = match self.ledger.sync_bounded(&self.rpc, CHUNKS_PER_TURN) {
-            Ok(()) => Some(self.ledger.summary()),
-            Err(e) => { eprintln!("ledger sync: {e}"); ledger_error = Some(e); None }
-        };
-        let sim = self.sim.simulate(safe, &tx);
+        // Step 32: the real-chain nonce and the spending history are read on a second thread WHILE the simulation runs
+        // (they don't depend on each other). Both results are still required: a failure → None → R0 / R8 / R9 block.
+        let (rpc, ledger_ref, sim_ref) = (&self.rpc, &mut self.ledger, &mut self.sim);
+        let ((real_nonce, ledger, ledger_error), sim) = std::thread::scope(|s| {
+            let side = s.spawn(move || {
+                let real_nonce = eth::storage(rpc, safe, U256::from(SLOT_NONCE)).ok();
+                // Step 28: bounded, so a long gap never holds the lock for minutes; still behind → R8/R9 block (fail closed).
+                match ledger_ref.sync_bounded(rpc, CHUNKS_PER_TURN) {
+                    Ok(()) => (real_nonce, Some(ledger_ref.summary()), None),
+                    Err(e) => { eprintln!("ledger sync: {e}"); (real_nonce, None, Some(e)) }
+                }
+            });
+            let sim = sim_ref.simulate(safe, &tx);
+            let side = side.join().unwrap_or((None, None, Some("history thread failed".to_string())));
+            (side, sim)
+        });
+        let ledger_error: Option<String> = ledger_error;
         let t2 = Instant::now();
         let d = evaluate(&RuleInput { safe, guard: self.cfg.guard, tx: &tx, real_nonce, sim: &sim, policy: &self.policy, ledger, agent_wallet: self.agent_wallet() });
         let t3 = Instant::now();
@@ -314,6 +341,25 @@ impl Gorget {
         if let Some(e) = &ledger_error {
             for r in reasons.iter_mut().filter(|r| (r.rule == "R8" || r.rule == "R9") && r.message == "spending history unavailable") {
                 r.message = format!("spending history unavailable: {e}");
+            }
+        }
+        // R13 (Step 41): with requireIntent, a tx that moves value out must exactly match one open intent. The matched
+        // intent is marked used and saved BEFORE the approval is written, and released if that write fails, so a crash
+        // can never let one intent approve two txs.
+        let mut matched: Option<(usize, String)> = None;
+        if self.policy.require_intent && sim["ok"].as_bool() == Some(true) {
+            let now = unix_now();
+            match intent::outflows(&sim, safe) {
+                Err(e) => { allow = false; reasons.push(Reason { rule: "R13".into(), message: e }); }
+                Ok(out) if out.is_empty() => {} // moves nothing: R4/R5/R11 cover config changes
+                Ok(out) => match intent::find_match(&self.intents.intents, safe, &out, now) {
+                    Err(e) => { allow = false; reasons.push(Reason { rule: "R13".into(), message: e }); }
+                    Ok(i) if allow => match self.intents.mark_used(i, &format!("{h:#x}"), now) {
+                        Ok(()) => matched = Some((i, self.intents.intents[i].id.clone())),
+                        Err(e) => { allow = false; reasons.push(Reason { rule: "R13".into(), message: format!("could not save the intent as used: {e}") }); }
+                    },
+                    Ok(_) => {} // matches, but another rule blocks: the intent stays open
+                },
             }
         }
         let (mut approval_tx, mut expires_at, mut approval_ms) = (Value::Null, Value::Null, Value::Null);
@@ -329,6 +375,11 @@ impl Gorget {
                 Err(e) => {
                     allow = false;
                     reasons.push(Reason { rule: "APPROVAL".into(), message: format!("could not write the approval on-chain: {}", e.lines().next().unwrap_or("")) });
+                    if let Some((i, _)) = matched.take() {
+                        if let Err(e) = self.intents.release(i) {
+                            eprintln!("could not release intent after a failed approval: {e}");
+                        }
+                    }
                 }
             }
         }
@@ -341,6 +392,7 @@ impl Gorget {
             "safeTxHash": format!("{h:#x}"),
             "approvalTx": approval_tx,
             "expiresAt": expires_at,
+            "intent": matched.as_ref().map(|(_, id)| id.clone()),
             "simulation": {
                 "ok": ok,
                 "error": if ok { Value::Null } else { sim["error"].clone() },
@@ -352,7 +404,8 @@ impl Gorget {
                 "storageChanges": if ok { sim["storageChanges"].clone() } else { json!([]) },
                 "approvals": if ok { sim["approvals"].as_array().into_iter().flatten().map(|a| json!({
                     "token": a["token"], "spender": a["spender"],
-                    "value": if a["kind"] == "approval" { a["value"].clone() } else { json!(format!("all:{}", a["approved"])) },
+                    "value": if a["kind"] == "approvalForAll" { json!(format!("all:{}", a["approved"])) } else { a["value"].clone() },
+                    "kind": a["kind"].clone(),
                 })).collect::<Vec<_>>() } else { vec![] },
                 "forkBlock": if ok { sim["forkBlock"].clone() } else { Value::Null },
             },
@@ -371,6 +424,43 @@ impl Gorget {
             "safeTxHash": res["safeTxHash"], "approvalTx": res["approvalTx"], "latencyMs": res["latencyMs"],
         }));
         Ok(res)
+    }
+
+    fn intent_auth(&self, auth: Option<&str>) -> Result<(), IntentError> {
+        match &self.cfg.intent_api_token {
+            None => Err(IntentError::Off),
+            Some(t) if intent::token_ok(auth, t) => Ok(()),
+            Some(_) => Err(IntentError::Unauthorized),
+        }
+    }
+    fn intent_store(&mut self, n: Result<intent::NewIntent, String>) -> Result<Value, IntentError> {
+        let n = n.map_err(IntentError::Bad)?;
+        if n.safe != self.cfg.safe {
+            return Err(IntentError::Bad(format!("this Gorget instance protects {} only", checksum(self.cfg.safe))));
+        }
+        let now = unix_now();
+        let v = self.intents.add(n, now).map_err(IntentError::Failed)?.to_json(now);
+        self.write_log(&json!({ "time": now_iso(), "kind": "intent", "intent": v["id"], "reference": v["reference"], "transfers": v["transfers"].as_array().map(|a| a.len()) }));
+        Ok(v)
+    }
+    /// POST /intent (JSON).
+    pub fn intent_json(&mut self, auth: Option<&str>, body: &[u8]) -> Result<Value, IntentError> {
+        self.intent_auth(auth)?;
+        self.intent_store(intent::parse_json(body))
+    }
+    /// POST /intent/csv?safe=&reference=&expiresInSeconds=
+    pub fn intent_csv(&mut self, auth: Option<&str>, q: &HashMap<String, String>, body: &[u8]) -> Result<Value, IntentError> {
+        self.intent_auth(auth)?;
+        let text = std::str::from_utf8(body).map_err(|_| IntentError::Bad("CSV: not UTF-8 text".into()))?;
+        self.intent_store(intent::parse_csv(text, q.get("safe").map(String::as_str), q.get("reference").map(String::as_str), q.get("expiresInSeconds").map(String::as_str)))
+    }
+    /// GET /intents: open, expired and used intents for this Safe (newest first).
+    pub fn intents_list(&self, auth: Option<&str>) -> Result<Value, IntentError> {
+        self.intent_auth(auth)?;
+        let now = unix_now();
+        let mut list: Vec<Value> = self.intents.intents.iter().filter(|i| i.safe == self.cfg.safe).map(|i| i.to_json(now)).collect();
+        list.reverse();
+        Ok(json!({ "safe": checksum(self.cfg.safe), "requireIntent": self.policy.require_intent, "intents": list }))
     }
 
     fn write_log(&self, entry: &Value) {

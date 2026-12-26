@@ -44,6 +44,54 @@ pub const TOPIC_APPROVAL: B256 = alloy_primitives::b256!("8c5be1e5ebec7d5bd14f71
 pub const TOPIC_APPROVAL_FOR_ALL: B256 = alloy_primitives::b256!("17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31");
 pub const TOPIC_EXECUTION_SUCCESS: B256 = alloy_primitives::b256!("442e715f626346e8c54381002da614f62bee8d27386535b2521ec8540898556e");
 pub const TOPIC_EXECUTION_FAILURE: B256 = alloy_primitives::b256!("23428b18acfb3ea64b08dc0c1d296ea9c09702c09083ca5272e64d115b687d23");
+// Step 40: Permit2 (Uniswap/permit2 src/interfaces/IAllowanceTransfer.sol, main): owner, token and spender are indexed.
+pub const TOPIC_PERMIT2_APPROVAL: B256 = alloy_primitives::b256!("da9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b");
+pub const TOPIC_PERMIT2_PERMIT: B256 = alloy_primitives::b256!("c6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec");
+/// Permit2 (address from Uniswap/permit2 test/utils/DeployPermit2.sol; code checked on Base Sepolia, 14 Dec 2026).
+pub const PERMIT2: Address = alloy_primitives::address!("000000000022D473030F116dDEE9F6B43aC78BA3");
+
+/// One approval the Safe grants, from one log, or None if the log isn't an approval by the Safe.
+/// `Err` = an approval-shaped log that can't be read (reported as unsupported → block).
+///  - ERC-20 `Approval` (3 topics): kind "approval", standard "erc20", value = amount.
+///  - ERC-721 `Approval` (4 topics): kind "approval", standard "erc721", value = token id (one NFT).
+///  - `ApprovalForAll`: kind "approvalForAll".
+///  - Permit2 `Approval` / `Permit` emitted by Permit2: kind "permit2", token = the approved token, value = uint160 amount.
+pub fn approval_from_log(emitter: Address, topics: &[B256], data: &[u8], safe: Address) -> Option<Result<Value, String>> {
+    let t0 = topics.first()?;
+    let addr = |t: &B256| Address::from_word(*t);
+    if *t0 == TOPIC_APPROVAL {
+        if topics.len() < 2 || addr(&topics[1]) != safe {
+            return None;
+        }
+        return Some(match topics.len() {
+            3 if data.len() == 32 => Ok(json!({ "kind": "approval", "standard": "erc20", "token": cs(emitter), "owner": cs(safe), "spender": cs(addr(&topics[2])), "value": U256::from_be_slice(data).to_string() })),
+            4 => Ok(json!({ "kind": "approval", "standard": "erc721", "token": cs(emitter), "owner": cs(safe), "spender": cs(addr(&topics[2])), "value": U256::from_be_bytes(topics[3].0).to_string() })),
+            _ => Err(format!("unrecognised Approval log from {}", cs(emitter))),
+        });
+    }
+    if *t0 == TOPIC_APPROVAL_FOR_ALL {
+        if topics.len() < 2 || addr(&topics[1]) != safe {
+            return None;
+        }
+        return Some(if topics.len() == 3 && data.len() == 32 {
+            Ok(json!({ "kind": "approvalForAll", "token": cs(emitter), "owner": cs(safe), "spender": cs(addr(&topics[2])), "approved": !U256::from_be_slice(data).is_zero() }))
+        } else {
+            Err(format!("unrecognised ApprovalForAll log from {}", cs(emitter)))
+        });
+    }
+    if emitter == PERMIT2 && (*t0 == TOPIC_PERMIT2_APPROVAL || *t0 == TOPIC_PERMIT2_PERMIT) {
+        if topics.len() < 2 || addr(&topics[1]) != safe {
+            return None;
+        }
+        let min = if *t0 == TOPIC_PERMIT2_APPROVAL { 64 } else { 96 };
+        return Some(if topics.len() == 4 && data.len() == min {
+            Ok(json!({ "kind": "permit2", "token": cs(addr(&topics[2])), "owner": cs(safe), "spender": cs(addr(&topics[3])), "value": U256::from_be_slice(&data[..32]).to_string() }))
+        } else {
+            Err("unrecognised Permit2 approval log".to_string())
+        });
+    }
+    None
+}
 
 // EIP-7825 (Osaka) transaction gas cap; Anvil runs Bpo1 (Osaka EVM). A Safe tx needing more fails → block.
 const EXEC_GAS: u64 = 16_777_216;
@@ -54,6 +102,8 @@ type Layer<'a> = CacheDB<&'a RpcDb>;
 
 struct Pin {
     db: RpcDb,
+    /// Increases with every new snapshot (round-trip accounting).
+    generation: u64,
     block: u64,
     timestamp: u64,
     /// The pinned block's real base fee: the lowest gas price an executing tx could actually pay.
@@ -66,7 +116,23 @@ pub struct Simulator {
     real: Rpc,
     pin: Option<Pin>,
     pub max_lag_blocks: u64,
+    /// Step 32: what earlier simulations read (accounts, storage slots), prefetched in one go for each new snapshot,
+    /// and contract code already downloaded (deployed code can't change; see RpcDb::known_code).
+    /// Step 33: the working sets (accounts, slots actually used) of the last WARM_RUNS simulations, newest last.
+    recent: std::collections::VecDeque<(std::collections::HashSet<Address>, std::collections::HashSet<(Address, U256)>)>,
+    known_code: std::collections::HashMap<Address, revm::bytecode::Bytecode>,
+    generation: u64,
 }
+
+/// Bounds of the warm list (a few round trips at most; the public RPC allows 25 calls per second).
+const WARM_ACCOUNTS: usize = 32;
+const WARM_SLOTS: usize = 128;
+/// How many recent simulations' working sets make up the warm list (Step 33).
+const WARM_RUNS: usize = 6;
+/// GorgetGuard storage: `approvals` is the first non-immutable variable (contracts/src/GorgetGuard.sol).
+const GUARD_SLOT_APPROVALS: u64 = 0;
+/// Safe v1.4.1 `approvedHashes` (A15: slot 8).
+const SLOT_APPROVED_HASHES: u64 = 8;
 
 #[derive(Clone)]
 struct Config {
@@ -181,7 +247,10 @@ fn decode_revert(out: &Bytes) -> String {
 
 impl Simulator {
     pub fn new(url: &str, guard: Address) -> Self {
-        Simulator { url: url.to_string(), guard, real: Rpc::new(url), pin: None, max_lag_blocks: 25 }
+        Simulator {
+            url: url.to_string(), guard, real: Rpc::new(url), pin: None, max_lag_blocks: 25,
+            recent: Default::default(), known_code: Default::default(), generation: 0,
+        }
     }
 
     /// Block the state is pinned to (0 before the first simulation).
@@ -197,8 +266,17 @@ impl Simulator {
     /// Never panics or returns Err: every failure becomes `{"ok": false, "error": …}`.
     pub fn simulate(&mut self, safe: Address, tx: &SafeTx) -> Value {
         let mut t = Timer::new();
+        let real0 = self.real.stats().0;
+        let db0 = self.pin.as_ref().map(|p| (p.generation, p.db.requests.get()));
         let r = self.run(safe, tx, &mut t);
-        let timings = t.json();
+        let db_trips = match (db0, &self.pin) {
+            (Some((g, n)), Some(p)) if p.generation == g => p.db.requests.get().saturating_sub(n),
+            (_, Some(p)) => p.db.requests.get(),
+            _ => 0,
+        };
+        self.remember_warm();
+        let mut timings = t.json();
+        timings["roundTrips"] = json!(self.real.stats().0 - real0 + db_trips);
         match r {
             Ok(mut v) => {
                 v["timingsMs"] = timings;
@@ -208,15 +286,38 @@ impl Simulator {
         }
     }
 
+    /// Remember what this simulation actually used (Step 33: not what was merely prefetched), and keep downloaded code.
+    fn remember_warm(&mut self) {
+        let Some(p) = &self.pin else { return };
+        self.recent.push_back(p.db.take_used());
+        while self.recent.len() > WARM_RUNS {
+            self.recent.pop_front();
+        }
+        self.known_code.extend(p.db.loaded_code());
+    }
+
+    /// Union of the recent working sets, newest first, within the bounds.
+    fn warm_list(&self) -> (Vec<Address>, Vec<(Address, U256)>) {
+        let (mut accounts, mut slots) = (vec![], vec![]);
+        let (mut seen_a, mut seen_s) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for (a, s) in self.recent.iter().rev() {
+            for x in a { if accounts.len() < WARM_ACCOUNTS && seen_a.insert(*x) { accounts.push(*x); } }
+            for x in s { if slots.len() < WARM_SLOTS && seen_s.insert(*x) { slots.push(*x); } }
+        }
+        (accounts, slots)
+    }
+
     fn ensure_fresh(&mut self, safe: Address) -> Result<bool, String> {
+        // One round trip: the latest block (number, time, base fee) and the Safe nonce on the real chain.
         let r = self
             .real
             .batch(&[
-                ("eth_blockNumber", json!([])),
+                ("eth_getBlockByNumber", json!(["latest", false])),
                 ("eth_getStorageAt", json!([format!("{safe:#x}"), format!("{:#066x}", SLOT_NONCE), "latest"])),
             ])
             .map_err(|e| e.0)?;
-        let latest: u64 = hex_u256(&r[0]).map_err(|e| e.0)?.try_into().map_err(|_| "block number too large")?;
+        let b = &r[0];
+        let latest: u64 = hex_u256(&b["number"]).map_err(|e| e.0)?.try_into().map_err(|_| "block number too large")?;
         let real_nonce = hex_u256(&r[1]).map_err(|e| e.0)?;
         if let Some(p) = &self.pin {
             let pinned_nonce = p.db.storage_ref(safe, U256::from(SLOT_NONCE)).map_err(|e| e.0)?;
@@ -224,15 +325,23 @@ impl Simulator {
                 return Ok(false);
             }
         }
-        let b = self.real.call("eth_getBlockByNumber", json!([format!("0x{latest:x}"), false])).map_err(|e| e.0)?;
         let timestamp: u64 = hex_u256(&b["timestamp"]).map_err(|e| e.0)?.try_into().map_err(|_| "bad timestamp")?;
         let base_fee = if b["baseFeePerGas"].is_null() { U256::ZERO } else { hex_u256(&b["baseFeePerGas"]).map_err(|e| e.0)? };
-        let db = RpcDb::new(&self.url, latest);
+        let db = RpcDb::new(&self.url, latest).with_known_code(self.known_code.clone());
+        // Step 32: everything recent simulations needed, plus the Safe and its settings slots, in one go, at this block.
+        let (mut accounts, mut slots) = self.warm_list();
+        accounts.push(safe);
+        for k in [U256::from(SLOT_SINGLETON), U256::from(SLOT_OWNER_COUNT), U256::from(SLOT_THRESHOLD), U256::from(SLOT_NONCE),
+            U256::from_be_bytes(GUARD_SLOT.0), U256::from_be_bytes(FALLBACK_HANDLER_SLOT.0)] {
+            slots.push((safe, k));
+        }
+        db.prefetch(&accounts, &slots).map_err(|e| format!("prefetch: {}", e.0))?;
         let pinned_nonce = db.storage_ref(safe, U256::from(SLOT_NONCE)).map_err(|e| e.0)?;
         if pinned_nonce != real_nonce {
             return Err(format!("fork reset failed: sim nonce {pinned_nonce} ≠ real nonce {real_nonce}"));
         }
-        self.pin = Some(Pin { db, block: latest, timestamp, base_fee });
+        self.generation += 1;
+        self.pin = Some(Pin { db, generation: self.generation, block: latest, timestamp, base_fee });
         Ok(true)
     }
 
@@ -279,6 +388,18 @@ impl Simulator {
             return Err(format!("invalid operation {}", tx.operation));
         }
         let h = safe_tx_hash(safe, tx);
+        // Step 32: the slots that depend on this transaction (Gorget's approval of h; each owner's approveHash of h),
+        // read together at the snapshot block instead of one by one during setup and execution.
+        {
+            let mut slots: Vec<(Address, U256)> = owners.iter().map(|o| {
+                let inner = keccak256([B256::left_padding_from(o.as_slice()).as_slice(), &U256::from(SLOT_APPROVED_HASHES).to_be_bytes::<32>()].concat());
+                (safe, U256::from_be_bytes(keccak256([h.as_slice(), inner.as_slice()].concat()).0))
+            }).collect();
+            if before.guard != Address::ZERO {
+                slots.push((before.guard, U256::from_be_bytes(keccak256([h.as_slice(), &U256::from(GUARD_SLOT_APPROVALS).to_be_bytes::<32>()].concat()).0)));
+            }
+            pin.db.prefetch(&[], &slots).map_err(|e| format!("prefetch: {}", e.0))?;
+        }
         let h_chain_out = view(&mut layer, &block, Address::ZERO, safe, getTransactionHashCall {
             to: tx.to, value: tx.value, data: tx.data.clone(), operation: tx.operation, safeTxGas: tx.safe_tx_gas,
             baseGas: tx.base_gas, gasPrice: tx.gas_price, gasToken: tx.gas_token, refundReceiver: tx.refund_receiver, _nonce: tx.nonce,
@@ -392,22 +513,10 @@ impl Simulator {
                 } else {
                     unsupported.push(format!("unrecognised Transfer log from {}", cs(token)));
                 }
-            } else if *t0 == TOPIC_APPROVAL {
-                if topics.len() < 2 || topic_addr(&topics[1]) != safe {
-                    continue;
-                }
-                let value = match topics.len() {
-                    4 => Some(U256::from_be_bytes(topics[3].0)),
-                    3 => Some(U256::from_be_slice(data)),
-                    _ => None,
-                };
-                match value {
-                    Some(v) => approvals.push(json!({ "kind": "approval", "token": cs(token), "owner": cs(safe), "spender": cs(topic_addr(&topics[2])), "value": v.to_string() })),
-                    None => unsupported.push(format!("unrecognised Approval log from {}", cs(token))),
-                }
-            } else if *t0 == TOPIC_APPROVAL_FOR_ALL {
-                if topics.len() >= 3 && topic_addr(&topics[1]) == safe {
-                    approvals.push(json!({ "kind": "approvalForAll", "token": cs(token), "owner": cs(safe), "spender": cs(topic_addr(&topics[2])), "approved": !U256::from_be_slice(data).is_zero() }));
+            } else if let Some(a) = approval_from_log(token, topics, data, safe) {
+                match a {
+                    Ok(v) => approvals.push(v),
+                    Err(e) => unsupported.push(e),
                 }
             } else if token == safe && *t0 == TOPIC_EXECUTION_SUCCESS && topics.get(1) == Some(&h) {
                 executed = true;
@@ -570,6 +679,35 @@ mod tests {
         assert_eq!(keccak256("ApprovalForAll(address,address,bool)"), TOPIC_APPROVAL_FOR_ALL);
         assert_eq!(keccak256("ExecutionSuccess(bytes32,uint256)"), TOPIC_EXECUTION_SUCCESS);
         assert_eq!(keccak256("ExecutionFailure(bytes32,uint256)"), TOPIC_EXECUTION_FAILURE);
+        assert_eq!(keccak256("Approval(address,address,address,uint160,uint48)"), TOPIC_PERMIT2_APPROVAL);
+        assert_eq!(keccak256("Permit(address,address,address,uint160,uint48,uint48)"), TOPIC_PERMIT2_PERMIT);
+    }
+    #[test]
+    fn approvals_from_logs() {
+        let safe = alloy_primitives::address!("5afe5afe5afe5afe5afe5afe5afe5afe5afe5afe");
+        let other = alloy_primitives::address!("badbadbadbadbadbadbadbadbadbadbadbadbad0");
+        let token = alloy_primitives::address!("1111111111111111111111111111111111111111");
+        let w = |a: Address| a.into_word();
+        let n = |x: U256| x.to_be_bytes::<32>().to_vec();
+        let max160 = (U256::from(1) << 160usize) - U256::from(1);
+        // ERC-20 and ERC-721
+        let v = approval_from_log(token, &[TOPIC_APPROVAL, w(safe), w(other)], &n(U256::MAX), safe).unwrap().unwrap();
+        assert_eq!((v["standard"].as_str(), v["value"].as_str()), (Some("erc20"), Some(U256::MAX.to_string().as_str())));
+        let v = approval_from_log(token, &[TOPIC_APPROVAL, w(safe), w(other), B256::from(U256::from(7))], &[], safe).unwrap().unwrap();
+        assert_eq!((v["standard"].as_str(), v["value"].as_str()), (Some("erc721"), Some("7")));
+        assert!(approval_from_log(token, &[TOPIC_APPROVAL, w(other), w(safe)], &n(U256::MAX), safe).is_none(), "someone else's approval");
+        assert!(approval_from_log(token, &[TOPIC_APPROVAL, w(safe), w(other)], &[1, 2], safe).unwrap().is_err(), "unreadable → unsupported");
+        // ApprovalForAll
+        let v = approval_from_log(token, &[TOPIC_APPROVAL_FOR_ALL, w(safe), w(other)], &n(U256::from(1)), safe).unwrap().unwrap();
+        assert_eq!(v["approved"], json!(true));
+        // Permit2: only from the Permit2 address; token comes from topic 2
+        let mut data = n(max160); data.extend(n(U256::from(1_900_000_000u64)));
+        let v = approval_from_log(PERMIT2, &[TOPIC_PERMIT2_APPROVAL, w(safe), w(token), w(other)], &data, safe).unwrap().unwrap();
+        assert_eq!((v["kind"].as_str(), v["token"].as_str(), v["value"].as_str()), (Some("permit2"), Some(cs(token).as_str()), Some(max160.to_string().as_str())));
+        assert!(approval_from_log(other, &[TOPIC_PERMIT2_APPROVAL, w(safe), w(token), w(other)], &data, safe).is_none(), "not Permit2");
+        let mut pdata = data.clone(); pdata.extend(n(U256::from(3)));
+        assert!(approval_from_log(PERMIT2, &[TOPIC_PERMIT2_PERMIT, w(safe), w(token), w(other)], &pdata, safe).unwrap().is_ok());
+        assert!(approval_from_log(PERMIT2, &[TOPIC_PERMIT2_PERMIT, w(safe), w(token), w(other)], &data, safe).unwrap().is_err(), "short data");
     }
     #[test]
     fn revert_decoding() {

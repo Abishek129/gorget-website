@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Language-neutral HTTP acceptance tests for any Gorget backend (TS today, Rust later).",
   "scripts": {
-    "test": "node --import tsx --test --test-concurrency=1 scenarios.test.ts agent.test.ts x402.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 scenarios.test.ts agent.test.ts x402.test.ts intent.test.ts",
     "typecheck": "tsc --noEmit",
     "test:sepolia": "node --import tsx --test --test-timeout=900000 sepolia.test.ts"
   },

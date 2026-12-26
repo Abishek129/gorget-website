@@ -1,0 +1,94 @@
+# Step 39: scheduled Safe-activity tracker (read-only; no keys that can move funds).
+# Every 6 hours (and on demand) it scans Base and Ethereum from the saved checkpoint, then commits only
+# tracker/data/published/ (incidents.json, stats.json, modules.json) if something changed.
+# Fails closed: if a scan, the tests or the publish check fail, nothing is committed.
+# Needs the repository secret ALCHEMY_API_KEY (Ethereum archive reads). It is never printed.
+name: tracker
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tracker
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: tracker
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tracker/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Type-check and tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Check the Alchemy secret is set
+        env:
+          ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
+        run: |
+          if [ -z "$ALCHEMY_API_KEY" ]; then echo "The repository secret ALCHEMY_API_KEY is not set"; exit 1; fi
+
+      # The scanner's working folder (checkpoint, caches) lives in the Actions cache, never in git.
+      - name: Restore scanner state
+        uses: actions/cache/restore@v4
+        with:
+          path: tracker/data/live
+          key: tracker-live-${{ github.run_id }}
+          restore-keys: tracker-live-
+
+      - name: Seed from the published files if the cache was lost
+        run: npx tsx scripts/seed-live.ts
+
+      # A first run covers the last 24 h; later runs continue from the checkpoint. The window caps keep one run
+      # well inside the time limit (Base reads 100 blocks per window, Ethereum 2,000); a longer gap is caught up
+      # over the next runs.
+      # Base with module monitoring: ~26 min per hour of chain on free RPCs (Step 38f smoke). 1,200 windows = 6.7 h of
+      # chain, about 3 h of run time: enough to keep up with a 6-hourly schedule, not to catch up a long gap.
+      - name: Scan Base
+        run: npx tsx src/scan.ts --chain base --out data/live --max-windows 1200
+
+      - name: Scan Ethereum
+        env:
+          ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
+        run: npx tsx src/scan.ts --chain ethereum --out data/live --max-windows 200
+
+      # Saved even after a failed scan: each chunk saves counts and checkpoint together, so progress is kept.
+      - name: Save scanner state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: tracker/data/live
+          key: tracker-live-${{ github.run_id }}
+
+      - name: Publish (public fields only, secret check)
+        env:
+          ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
+        run: npx tsx scripts/publish.ts
+
+      - name: Commit published files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/published
+          if git diff --cached --quiet; then echo "Nothing changed"; exit 0; fi
+          git commit -m "tracker: update published data"
+          git push

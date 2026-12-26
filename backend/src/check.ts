@@ -187,7 +187,7 @@ export class Gorget {
         balanceChanges: balanceChanges(sim, this.policy),
         configChanges: d.configChanges,
         storageChanges: sim.ok ? sim.storageChanges.map((c) => ({ address: c.address, slot: c.slot, label: c.label, before: c.before, after: c.after })) : [],
-        approvals: sim.ok ? sim.approvals.map((a) => ({ token: a.token, spender: a.spender, value: a.kind === "approval" ? a.value.toString() : `all:${a.approved}` })) : [],
+        approvals: sim.ok ? sim.approvals.map((a) => ({ token: a.token, spender: a.spender, value: a.kind === "approvalForAll" ? `all:${a.approved}` : a.value.toString(), kind: a.kind })) : [],
         forkBlock: sim.ok ? sim.forkBlock.toString() : null,
       },
       latencyMs: {

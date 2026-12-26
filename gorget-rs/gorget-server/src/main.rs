@@ -7,17 +7,20 @@ mod check;
 mod config;
 mod eth;
 mod history_cache;
+mod intent;
 mod ledger;
 mod policy;
 mod rules;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use check::{BadRequest, Gorget};
+use check::{BadRequest, Gorget, IntentError};
+use std::collections::HashMap;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,6 +68,33 @@ async fn ledger_handler(State(g): State<Shared>) -> Response {
     }
 }
 
+// ---- Step 41: payment intents (R13). Off unless INTENT_API_TOKEN is set; every call needs the bearer token.
+fn auth_of(h: &HeaderMap) -> Option<String> {
+    h.get("authorization").and_then(|v| v.to_str().ok()).map(String::from)
+}
+fn intent_response(r: Option<Result<serde_json::Value, IntentError>>, created: bool) -> Response {
+    match r {
+        Some(Ok(v)) => (if created { StatusCode::CREATED } else { StatusCode::OK }, Json(v)).into_response(),
+        Some(Err(IntentError::Off)) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "intent endpoints are off (no INTENT_API_TOKEN configured)" }))).into_response(),
+        Some(Err(IntentError::Unauthorized)) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": "missing or wrong bearer token" }))).into_response(),
+        Some(Err(IntentError::Bad(e))) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Some(Err(IntentError::Failed(e))) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("intent not saved: {e}") }))).into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "internal error" }))).into_response(),
+    }
+}
+async fn intent_handler(State(g): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let auth = auth_of(&headers);
+    intent_response(blocking(g, move |g| g.intent_json(auth.as_deref(), &body)).await, true)
+}
+async fn intent_csv_handler(State(g): State<Shared>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
+    let auth = auth_of(&headers);
+    intent_response(blocking(g, move |g| g.intent_csv(auth.as_deref(), &q, &body)).await, true)
+}
+async fn intents_handler(State(g): State<Shared>, headers: HeaderMap) -> Response {
+    let auth = auth_of(&headers);
+    intent_response(blocking(g, move |g| g.intents_list(auth.as_deref())).await, false)
+}
+
 fn main() {
     let cfg = match config::Config::from_env(&check::env_map()) {
         Ok(c) => c,
@@ -100,6 +130,9 @@ fn main() {
             .route("/health", get(health_handler))
             .route("/ledger", get(ledger_handler))
             .route("/agent/cosign", post(cosign_handler))
+            .route("/intent", post(intent_handler))
+            .route("/intent/csv", post(intent_csv_handler))
+            .route("/intents", get(intents_handler))
             .with_state(shared);
         let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
             Ok(l) => l,

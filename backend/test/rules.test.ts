@@ -135,10 +135,30 @@ describe("rules", () => {
     assert.deepEqual(rules(input({ sim: appr(usdc(1_000_000n)) })), ["R10"]);
     assert.deepEqual(rules(input({ sim: appr(0n) })), []);
     const all = (approved: boolean) => sim({ approvals: [{ kind: "approvalForAll", token: USDC, owner: SAFE, spender: ATTACKER, approved }] });
-    assert.deepEqual(rules(input({ sim: all(true) })), ["R10"]);
+    assert.deepEqual(rules(input({ sim: all(true) })), ["R10", "R14"]); // all NFTs = unlimited (Step 40)
     assert.deepEqual(rules(input({ sim: all(false) })), []);
     const allowed = parsePolicy({ ...policyFile, allowedSpenders: [ATTACKER] });
     assert.deepEqual(rules(input({ policy: allowed, sim: appr(1n) })), []);
+  });
+  test("R14: unlimited approvals block even to an allowed spender; optional maxApprovalUsd", () => {
+    const allowed = parsePolicy({ ...policyFile, allowedSpenders: [ATTACKER] });
+    const go = (a: SimOk["approvals"][number], p = allowed) => rules(input({ policy: p, sim: sim({ approvals: [a] }) }));
+    const erc20 = (value: bigint) => ({ kind: "approval" as const, standard: "erc20" as const, token: USDC, owner: SAFE, spender: ATTACKER, value });
+    assert.deepEqual(go(erc20((1n << 256n) - 1n)), ["R14"]);
+    assert.deepEqual(go(erc20(1n << 255n)), ["R14"]);
+    assert.deepEqual(go(erc20(usdc(1_000_000n))), []);
+    assert.deepEqual(go({ kind: "approval", token: USDC, owner: SAFE, spender: ATTACKER, value: (1n << 256n) - 1n }), ["R14"], "no standard = ERC-20");
+    assert.deepEqual(go({ ...erc20((1n << 256n) - 1n), standard: "erc721" }), [], "one NFT id");
+    assert.deepEqual(go({ kind: "approvalForAll", token: USDC, owner: SAFE, spender: ATTACKER, approved: true }), ["R14"]);
+    const p2 = (value: bigint) => ({ kind: "permit2" as const, token: USDC, owner: SAFE, spender: ATTACKER, value });
+    assert.deepEqual(go(p2((1n << 160n) - 1n)), ["R14"]);
+    assert.deepEqual(go(p2(5_000_000n)), []);
+    assert.deepEqual(go(p2(5_000_000n), policy), ["R10"], "Permit2 to a spender that is not allowed");
+    const capped = parsePolicy({ ...policyFile, allowedSpenders: [ATTACKER], maxApprovalUsd: 10_000 });
+    assert.deepEqual(go(erc20(usdc(10_000n)), capped), []);
+    assert.deepEqual(go(erc20(usdc(10_001n)), capped), ["R14"]);
+    assert.deepEqual(go({ ...erc20(1n), token: WETH }, capped), ["R14"], "unpriced token with a cap");
+    assert.deepEqual(go(erc20(0n), capped), []);
   });
   test("R11: tx to the guard, or guard storage changes beyond this tx's approval", () => {
     assert.ok(rules(input({ tx: { ...input().tx, to: GUARD } })).includes("R11"));

@@ -2,7 +2,7 @@
   "name": "gorget-site",
   "version": "0.1.0",
   "private": true,
-  "description": "Gorget marketing site (static; no keys, no backend calls).",
+  "description": "Gorget marketing site. One server-side call: the live tracker feed (Step 42), token kept on the server.",
   "scripts": {
     "dev": "next dev -p 3001",
     "build": "next build",

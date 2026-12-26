@@ -272,7 +272,7 @@ export function ClosingCta() {
 export function Footer() {
   const cols: [string, [string, string][]][] = [
     ["Product", [["Transaction firewall", "/#product"], ["Spend guard", "/#product"], ["On-chain Guard", "/#how"], ["Agent co-signer", "/#agents"]]],
-    ["Learn", [["Check your Safe", "/check"], ["How it works", "/#how"], ["Security model", "/#security"], ["Honest answers", "/#faq-title"]]],
+    ["Learn", [["Check your Safe", "/check"], ["Live Safe tracker", "/tracker"], ["How it works", "/#how"], ["Security model", "/#security"], ["Honest answers", "/#faq-title"]]],
   ];
   return (
     <footer className="border-t border-gold/10 bg-ink-2/60">

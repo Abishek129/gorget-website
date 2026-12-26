@@ -9,6 +9,8 @@ const LINKS = [
   { href: "/#how", label: "How it works" },
   { href: "/#agents", label: "AI agents" },
   { href: "/#security", label: "Security" },
+  { href: "/tracker", label: "Live tracker" },
+  { href: "/alerts", label: "Alerts" },
 ];
 
 export function Nav() {

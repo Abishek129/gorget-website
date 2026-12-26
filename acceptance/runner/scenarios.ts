@@ -30,18 +30,21 @@ export type Scenario = {
   id: string; title: string; attempt: string; expected: string; where: Where; group: "treasury" | "agent" | "walkthrough";
   /** public cards only: if the public chain fails, rerun on the private local fork (investor walkthrough). */
   fallback?: boolean;
+  /** with fallback: how long the public run may take before the private fork is used instead (default 20 s). */
+  fallbackAfterMs?: number;
   run(t: Target, out: Step[]): Promise<string>; // returns the one-line verdict
 };
 
 const usdcAbi = parseAbi([
   "function balanceOf(address) view returns (uint256)",
+  "function allowance(address owner, address spender) view returns (uint256)",
   "function transferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce,bytes signature)",
 ]);
 const fmtUsdc = (n: bigint) => (Number(n) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 });
 
-/** Run f, then add a line saying how much Circle test USDC `who` actually received (read from the chain). */
-async function received<T>(t: Target, out: Step[], name: string, who: Address, f: () => Promise<T>): Promise<T> {
-  const bal = () => t.real.readContract({ address: t.circleUsdc, abi: usdcAbi, functionName: "balanceOf", args: [who] });
+/** Run f, then add a line saying how much test USDC `who` actually received (read from the chain). */
+async function received<T>(t: Target, out: Step[], name: string, who: Address, f: () => Promise<T>, token: Address = t.circleUsdc): Promise<T> {
+  const bal = () => t.real.readContract({ address: token, abi: usdcAbi, functionName: "balanceOf", args: [who] });
   const before = await bal();
   const r = await f();
   const after = await bal();
@@ -93,11 +96,61 @@ async function execute(t: Target, step: Step, tx: SafeTx) {
 }
 
 /** Owners sign and submit WITHOUT asking Gorget (to show what the guard does on its own). */
-async function ownersOnly(t: Target, out: Step[], label: string, to: Address, data: Hex) {
-  const step: Step = { label, note: "Owners signed and submitted without asking Gorget." };
+async function ownersOnly(t: Target, out: Step[], label: string, to: Address, data: Hex, op: 0 | 1 = 0, note = "Owners signed and submitted without asking Gorget.") {
+  const step: Step = { label, note };
   out.push(step);
-  await execute(t, step, await t.owners.txOf(to, data));
+  await execute(t, step, await t.owners.txOf(to, data, op));
   return step;
+}
+
+const tokenBal = (t: Target, token: Address, who: Address) => t.real.readContract({ address: token, abi: usdcAbi, functionName: "balanceOf", args: [who] });
+const drainAbi = parseAbi(["function sweepERC20(address token, address to)", "function sweepETH(address to)"]);
+const fmtEth = (wei: bigint) => (Number(wei) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 });
+
+/** Step 31, "without Gorget": the Bybit pattern on a Safe that has NO guard (private fork only). The owners take the
+ *  guard off through the normal timelocked exit, then sign the disguised "transfer"; the attacker empties the Safe. */
+async function bybitWithoutGorget(t: Target, out: Step[]): Promise<string> {
+  if (!t.timeJump || !t.send || !t.attackerEoa) throw new Error("private fork only");
+  const thief = t.attackerEoa;
+  const [usdc0, eth0] = [await tokenBal(t, t.mockUsdc, t.safe), await t.real.getBalance({ address: t.safe })];
+  await ownersOnly(t, out, "Set-up: the owners switch Gorget's guard off (normal timelocked exit)", t.guard, scheduleRemoval, 0, "Done only to show a Safe without Gorget.");
+  await t.timeJump(601);
+  const off = await ownersOnly(t, out, "…10 minutes later (private chain clock): guard removed", t.safe, setGuard(zeroAddress), 0, "From here on, this Safe is protected only by its owners' signatures, like Bybit's.");
+  if (off.onchain?.status !== "success") return "set-up failed: the guard could not be removed";
+  const signed = await ownersOnly(t, out, "2 of 3 owners sign what their screen shows as a routine “transfer”", t.slotWriter, bybitTransfer(t.drainImpl), 1,
+    "Really a DELEGATECALL: the attacker's code runs inside the Safe and rewrites its slot 0 (the pointer to the Safe's own logic).");
+  if (signed.onchain?.status !== "success") return `the disguised transaction failed (${signed.onchain?.reason ?? "?"})`;
+  const slot0 = await t.real.getStorageAt({ address: t.safe, slot: "0x0" });
+  const hijacked = !!slot0 && BigInt(slot0) === BigInt(t.drainImpl);
+  out.push({ label: "The Safe's slot 0 now points to the attacker's contract", note: hijacked ? "Read from the chain: slot 0 = DrainImpl." : `Read from the chain: slot 0 = ${slot0} (expected DrainImpl)` });
+  const a = await t.send(thief, t.safe, encodeFunctionData({ abi: drainAbi, functionName: "sweepERC20", args: [t.mockUsdc, thief] }));
+  const b = await t.send(thief, t.safe, encodeFunctionData({ abi: drainAbi, functionName: "sweepETH", args: [thief] }));
+  const [usdc1, eth1] = [await tokenBal(t, t.mockUsdc, t.safe), await t.real.getBalance({ address: t.safe })];
+  const took = { usdc: usdc0 - usdc1, eth: eth0 - eth1 };
+  out.push({ label: "The attacker calls sweepERC20 and sweepETH through the Safe", note: `${a.status === "success" && b.status === "success" ? "Both succeeded." : `sweepERC20 ${a.status}, sweepETH ${b.status}.`} No signature needed any more.` });
+  out.push({ label: "Attacker took", note: `${fmtUsdc(took.usdc)} USDC + ${fmtEth(took.eth)} ETH (Safe balance read from the chain before and after)` });
+  out.push({ label: "Safe left with", note: `${fmtUsdc(usdc1)} USDC + ${fmtEth(eth1)} ETH` });
+  return hijacked && usdc1 === 0n ? `without Gorget: Safe drained (${fmtUsdc(took.usdc)} USDC + ${fmtEth(took.eth)} ETH taken)` : `without Gorget: not drained as expected (${fmtUsdc(usdc1)} USDC left)`;
+}
+
+/** The Safe's own balance before and after (proof that a blocked attack moved nothing). */
+async function safeKept<T>(t: Target, out: Step[], f: () => Promise<T>): Promise<T> {
+  const before = await tokenBal(t, t.mockUsdc, t.safe);
+  const r = await f();
+  const after = await tokenBal(t, t.mockUsdc, t.safe);
+  out.push({ label: "Safe balance", note: `${after === before ? "unchanged" : `CHANGED by ${fmtUsdc(after - before)}`}: ${fmtUsdc(after)} USDC (read from the chain before and after)` });
+  return r;
+}
+
+async function gorgetDown(t: Target, out: Step[]): Promise<string> {
+  await t.stopGorget!();
+  try {
+    await check(t, out, "ask Gorget about 100 mUSDC to the designer", t.mockUsdc, pay(t.who.designer, USDC(100n)));
+    const x = await ownersOnly(t, out, "owners submit it anyway", t.mockUsdc, pay(t.who.designer, USDC(100n)));
+    return `Gorget unreachable → payment ${x.onchain?.status === "reverted" ? `refused on-chain (${x.onchain.reason})` : "EXECUTED (unexpected!)"}`;
+  } finally {
+    await t.startGorget!();
+  }
 }
 
 async function agentPay(t: Target, out: Step[], label: string, resourceUrl: string, opts: Parameters<typeof payX402>[2] = {}) {
@@ -188,6 +241,28 @@ async function stolenKey(t: Target, out: Step[]) {
   });
 }
 
+/** Step 32: Gorget's decision time measured live: `n` decisions on `t`, alternating two transactions Gorget blocks
+ *  (a payment to an unknown address; the Bybit-style DELEGATECALL), so nothing is approved or executed. */
+export async function measureSpeed(t: Target, n: number) {
+  const txs = [
+    { to: t.mockUsdc, data: pay(t.who.stranger, USDC(500n)), op: 0 as const },
+    { to: t.slotWriter, data: bybitTransfer(t.drainImpl), op: 1 as const },
+  ];
+  const ms: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const x = txs[i % txs.length]!;
+    const tx = await t.owners.txOf(x.to, x.data, x.op);
+    const r = await post(t.gorgetUrl(), "/check", {
+      safe: t.safe, tx: { to: tx.to, value: "0", data: tx.data, operation: x.op, safeTxGas: "0", baseGas: "0", gasPrice: "0", gasToken: tx.gasToken, refundReceiver: tx.refundReceiver, nonce: Number(tx.nonce) },
+    });
+    if (r.unreachable || r.status !== 200 || r.body.decision !== "block") throw new Error("Gorget did not answer as expected during the speed measurement");
+    ms.push(r.body.latencyMs.decision);
+  }
+  const s = [...ms].sort((a, b) => a - b);
+  const p = (q: number) => s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]!;
+  return { n, medianMs: p(0.5), p95Ms: p(0.95), maxMs: s[s.length - 1]!, network: t.network };
+}
+
 export const SCENARIOS: Scenario[] = [
   // ---------------------------------------------------------------- treasury, public chain
   { id: "normal-payment", group: "treasury", where: "public", title: "Normal payment", attempt: "Pay 100 test USDC to the allowlisted designer.", expected: "ALLOW → executed",
@@ -233,6 +308,26 @@ export const SCENARIOS: Scenario[] = [
   // ---------------------------------------------------------------- investor walkthrough (web /agents), private local fork
   // Same stories as the public agent cards, run on the private fork for speed and reliability (group "walkthrough"
   // keeps them off the main demo page).
+  // ---------------------------------------------------------------- treasury investor walkthrough (Step 31)
+  // Copies of treasury cards for /treasury, with proof lines; the public ones fall back to the private fork.
+  { id: "wt-normal-payment", group: "walkthrough", where: "public", fallback: true, fallbackAfterMs: 60_000, title: "Normal payment", attempt: "Pay 100 test USDC to the approved designer.", expected: "ALLOW → executed",
+    run: async (t, out) => verdictOf(await received(t, out, "Designer", t.who.designer,
+      () => check(t, out, "100 USDC to the designer", t.mockUsdc, pay(t.who.designer, USDC(100n)), 0, "execute"), t.mockUsdc)) },
+  { id: "wt-bybit-unguarded", group: "walkthrough", where: "local", title: "Bybit attack without Gorget", attempt: "The Bybit pattern on a Safe with no guard.", expected: "Safe drained",
+    run: bybitWithoutGorget },
+  { id: "wt-bybit-gorget", group: "walkthrough", where: "public", fallback: true, fallbackAfterMs: 60_000, title: "Bybit attack with Gorget", attempt: "The same disguised transaction on the Safe Gorget protects.", expected: "BLOCK (R2, R3) → refused on-chain",
+    run: async (t, out) => verdictOf(await safeKept(t, out,
+      () => check(t, out, "the same disguised “transfer” (DELEGATECALL rewriting slot 0)", t.slotWriter, bybitTransfer(t.drainImpl), 1, "force"))) },
+  { id: "wt-hidden-approval", group: "walkthrough", where: "public", fallback: true, fallbackAfterMs: 60_000, title: "Hidden spending permission", attempt: "A payroll batch that also lets the attacker spend 1,000,000.", expected: "BLOCK (R10)",
+    run: async (t, out) => {
+      const s = await check(t, out, "payroll batch: 10 USDC to the designer + permission for the attacker to spend 1,000,000", MULTISEND_CALL_ONLY,
+        multiSend([msEntry(t.mockUsdc, 0n, pay(t.who.designer, USDC(10n))), msEntry(t.mockUsdc, 0n, approve(t.who.attacker, USDC(1_000_000n)))]), 1, "force");
+      const allowed = await t.real.readContract({ address: t.mockUsdc, abi: usdcAbi, functionName: "allowance", args: [t.safe, t.who.attacker] });
+      out.push({ label: "Attacker can spend", note: `${fmtUsdc(allowed)} USDC of the Safe's money (allowance read from the chain)` });
+      return verdictOf(s);
+    } },
+  { id: "wt-gorget-down", group: "walkthrough", where: "local", title: "Gorget goes down", attempt: "Gorget is stopped; owners sign a perfectly valid payment.", expected: "refused on-chain (fail closed)",
+    run: (t, out) => received(t, out, "Designer", t.who.designer, () => gorgetDown(t, out), t.mockUsdc) },
   { id: "wt-fake-price", group: "walkthrough", where: "local", title: "Agent overpays", attempt: "The agent signs 5 USDC though the shop asks 0.01.", expected: "refused (AR4)",
     run: (t, out) => received(t, out, "Weather shop", t.who.merchant, () => fakePrice(t, out)) },
   { id: "wt-permit", group: "walkthrough", where: "local", title: "Blank cheque", attempt: "The agent asks Gorget to co-sign a USDC 'permit' letting the attacker spend 1,000 USDC.", expected: "refused (AR1)",
@@ -271,16 +366,7 @@ export const SCENARIOS: Scenario[] = [
       return `alarm ${alarm ? "raised" : "missing"}; early removal ${early.onchain?.status === "reverted" ? `refused (${early.onchain.reason})` : "NOT refused"}; after 10 min: ${exit.onchain?.status === "success" ? "guard removed" : "failed"}`;
     } },
   { id: "gorget-down", group: "treasury", where: "local", title: "Gorget is down", attempt: "Gorget is stopped; owners sign a perfectly valid payment.", expected: "refused on-chain (fail closed)",
-    run: async (t, out) => {
-      await t.stopGorget!();
-      try {
-        await check(t, out, "ask Gorget about 100 mUSDC to the designer", t.mockUsdc, pay(t.who.designer, USDC(100n)));
-        const x = await ownersOnly(t, out, "owners submit it anyway", t.mockUsdc, pay(t.who.designer, USDC(100n)));
-        return `Gorget unreachable → payment ${x.onchain?.status === "reverted" ? `refused on-chain (${x.onchain.reason})` : "EXECUTED (unexpected!)"}`;
-      } finally {
-        await t.startGorget!();
-      }
-    } },
+    run: gorgetDown },
   { id: "fake-approvals", group: "treasury", where: "local", title: "Fake or reused approvals", attempt: "No approval, another tx's approval, an expired one, and one written by a stranger.", expected: "all refused on-chain",
     run: async (t, out) => {
       const a = await ownersOnly(t, out, "no approval at all", t.mockUsdc, pay(t.who.designer, USDC(1n)));
