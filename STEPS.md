@@ -2883,7 +2883,7 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
   - Test run stopped as a whole process tree; ports 8820/8831 free.
 
 ## Step 49: put the code on GitHub, branch `railway-tracker` (approved 26 Dec 2026)
-- **Status:** IN PROGRESS.
+- **Status:** DONE (26 Dec 2026). Commit `a718ca8` on branch `railway-tracker`; `main` unchanged at `6befa6f`.
 - **What:** commit all uncommitted work (Steps 40–48, about 50 files, plus the Gorget logo image) and push it to a new branch `railway-tracker` of the **public** repo github.com/Abishek129/gorget-website.
 - **Why:** Railway deploys from GitHub (Step 50). A branch instead of `main`, so the live website (Vercel) doesn't change until Step 51.
 - **Decisions (user, 26 Dec 2026):** the repo is public; commit everything, including "WhatsApp Image 2026-12-01 at 2.56.37 PM.jpeg" (checked: the Gorget logo); push to a branch.
@@ -2894,3 +2894,27 @@ Why not put the scenarios inside Gorget: a firewall that also holds the owners' 
   4. `git checkout -b railway-tracker`, commit, `git push -u origin railway-tracker`.
 - **Check:** the scan has no real secrets; the branch appears on GitHub; `main` unchanged.
 - **Undo:** delete the branch (`git push origin --delete railway-tracker`). Anything pushed to a public repo should be treated as seen, so the scan comes first.
+- **Result (26 Dec 2026):**
+  - ngrok address replaced in `docs/TRACKER_FOR_WEBSITE.md` and `STEPS.md`; no copy left in files git sees.
+  - Secret scan of all 104 files to be committed against 14 real values from the `.env` files plus Telegram/Alchemy/private-key patterns: 0 hits (earlier hits were fake test values and the public `https://sepolia.base.org`). No file over 1 MB. `.env` files and `tracker/data/{pc-live,pc-published,alerts}` confirmed ignored; only `.env.example` (empty values) is staged.
+  - Tracker tests 68/68, `tsc` clean; `site` and `web` build.
+  - **First commit attempt failed:** git on this PC had no name/email. The first push therefore created `railway-tracker` pointing at `6befa6f` (same as `main`), so nothing new was published by it.
+  - **Identity (user's choice):** repo-local `user.name Abishek129`, `user.email` the same as the earlier commits (not global).
+  - Commit `a718ca8`: 105 files, +14,564 / −357; pushed to `origin/railway-tracker`. `origin/main` still `6befa6f`, so Vercel's production site is unchanged.
+  - This STEPS.md result is written after the commit, so it goes into the next commit.
+
+## Step 50: set up Railway (started 26 Dec 2026; the user does the clicks, I guide and check)
+- **Status:** IN PROGRESS.
+- **What:** a Railway project deploying `tracker/` from branch `railway-tracker`, with a volume at `/data`, the secrets as Railway variables, and a public `*.up.railway.app` address for the feed.
+- **Settings:** root directory `tracker`; config file `/tracker/railway.json` (Railway doesn't apply the root directory to it); variables `DATA_DIR=/data`, `TRACKER_FEED_TOKEN` (same as `tracker/.env`, already shared with Vercel), `ALCHEMY_API_KEY`, `TELEGRAM_BOT_TOKEN` (new, after `/revoke` in @BotFather); no `TRACKER_FEED_PORT` (Railway's `PORT` is used).
+- **Check:** logs show run-all starting live, feed and alerts; `/healthz` → `{"ok":true}`; data endpoints need the token; a redeploy logs "SIGTERM received … all stopped" (the Step 48 open item).
+- **Undo:** delete the Railway project.
+- **Progress:**
+  - First builds failed (two services: `carefree-inspiration` and `gorget-website`). The `gorget-website` build log listed the repo's top-level files and ended with "railpack process exited with an error": the root directory wasn't set to `tracker`. Volume `gorget-website-volume` is attached. Told the user to set root directory, branch and config file path, and to delete the extra service.
+
+## Step 50a: Ethereum logs in 50-block requests (approved 26 Dec 2026)
+- **Status:** IN PROGRESS.
+- **Why:** on Railway the Ethereum scan failed: "block range greater than 50 max for filters without an address". Tested from this PC the same day: `rpc.flashbots.net` `eth_getLogs` (topic only) works for 50 blocks and is refused for 100 and 2,000. On 13 Dec it served 2,000, so Flashbots lowered its limit; the PC tracker would fail the same way.
+- **Actions:** `tracker/src/config.ts` Ethereum `logRange` 2000 → 50 (with the new measurement in the comment); `tracker/scripts/live.ts` Ethereum windows per round 1 → 6 (about 1 hour of chain per round).
+- **Check:** tracker tests + `tsc`; a short real Ethereum scan from this PC (test data folder) without the error; commit + push to `railway-tracker`; Railway redeploys; the old deployment logs "SIGTERM received … all stopped" (Step 48 open item); the feed then shows Ethereum.
+- **Undo:** revert the two values.

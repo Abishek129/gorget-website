@@ -114,11 +114,13 @@ export const ETHEREUM: ChainConfig = {
   key: "ethereum",
   chainId: 1,
   name: "Ethereum",
+  // Measured 26 Dec 2026 (Step 50a): rpc.flashbots.net now refuses topic-only eth_getLogs over 50 blocks ("block range
+  // greater than 50 max for filters without an address"); 50 blocks works. So logRange is 50 (about 10 min of chain).
   // Measured 13 Dec 2026: rpc.flashbots.net serves topic-only eth_getLogs up to 2,000 blocks (with blockTimestamp),
   // archive reads, and batches of up to 5 at ~3.8 reads/s sustained. drpc: 100-block logs, batches ≤3, rate-limited;
   // publicnode: no archive. A keyed RPC can be supplied via env (never committed).
   logRpc: { url: process.env.TRACKER_ETHEREUM_LOG_RPC ?? "https://rpc.flashbots.net", batchSize: 1, minGapMs: 1500 },
-  logRange: 2000,
+  logRange: 50,
   // State reads: flashbots refuses eth_call (needed for balances / totalSupply) and throttles bursts, so with no key
   // a run fails closed. Alchemy free key (tested 13 Dec 2026): archive eth_call/getCode/getStorageAt, batches of 10,
   // 30/30 batches in 8 s. Its free eth_getLogs is limited to 10 blocks, so logs stay on flashbots.

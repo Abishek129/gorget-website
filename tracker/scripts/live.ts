@@ -15,9 +15,10 @@ const root = join(import.meta.dirname, "..");
 const OUT = arg("out", join(root, "data", "pc-live"));
 const PUB = arg("pub", join(root, "data", "pc-published"));
 const FIRST_HOURS = arg("first-hours", "1"); // a fresh start covers only the last hour, so the page is live quickly
-// Windows per round: Base 30 × 100 blocks = 10 min of chain (about 4–5 min of work on free RPCs); Ethereum 1 × 2,000
-// blocks = 6.7 h of chain. So Ethereum gets a turn at least every few minutes even while Base catches up.
-const ROUND: { chain: string; windows: number }[] = [{ chain: "base", windows: 30 }, { chain: "ethereum", windows: 1 }];
+// Windows per round: Base 30 × 100 blocks = 10 min of chain (about 4–5 min of work on free RPCs); Ethereum 6 × 50
+// blocks = 1 h of chain (Step 50a: Flashbots now allows 50 blocks per request; before it was 1 × 2,000). So Ethereum
+// gets a turn at least every few minutes even while Base catches up, and keeps up with its ~10 min of chain per round.
+const ROUND: { chain: string; windows: number }[] = [{ chain: "base", windows: 30 }, { chain: "ethereum", windows: 6 }];
 
 let child: ChildProcess | null = null;
 let stopping = false;
